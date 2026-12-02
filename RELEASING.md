@@ -22,6 +22,8 @@ node scripts/publish-package.mjs mearl-provider-mobile-0.1.0-beta.1.tgz 0.1.0-be
 | Environment name | `npm` |
 | Allowed actions | 允许 `npm publish` |
 
+在首次用 Action 发新版本前设置此授权。npm 要求新授权在两天内完成一次成功的发布。若授权过期，删除后重新添加。发布提交后，npm 可能要几分钟才能提供安装，Action 会等待注册表返回制品校验值。
+
 ## 后续发布
 
 准备带安装包的 GitHub Release，再运行 Actions → **Publish to npm**。填写去掉开头 `v` 的版本号。默认只验证制品，勾选 `publish` 后会发布到 npm。预览版使用 `beta`，正式版使用 `latest`。
@@ -41,6 +43,8 @@ node scripts/publish-package.mjs mearl-provider-mobile-0.1.0-beta.1.tgz 0.1.0-be
 ```
 
 Once the package appears on npm, add a GitHub Actions trusted publisher in the package's settings. Use organization `mearlhq`, repository `provider-mobile`, workflow `publish.yml`, and environment `npm`. Enable `npm publish`.
+
+Set up this authorization when the first release through Actions is ready. npm requires a successful publish within two days of creating the authorization. If it expires, remove it and add it again. The workflow waits for the registry to report the artifact integrity while npm processes the upload.
 
 ## Later releases
 

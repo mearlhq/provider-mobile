@@ -23,9 +23,10 @@ const spec = `${name}@${version}`;
 const tag = version.includes('-beta.') ? 'beta' : 'latest';
 
 function lookup() {
-  const result = spawnSync('npm', ['view', spec, 'dist.integrity', '--json', registry], {
-    encoding: 'utf8',
-  });
+  const result = spawnSync('npm', [
+    'view', spec, 'dist.integrity', '--json', '--prefer-online',
+    '--fetch-retries=0', '--fetch-timeout=10000', registry,
+  ], { encoding: 'utf8' });
   if (result.error) throw result.error;
   let response;
   try {
@@ -46,15 +47,16 @@ if (existing !== null) {
   execFileSync('npm', ['publish', archive, '--access', 'public', '--tag', tag, registry], {
     stdio: 'inherit',
   });
-  let verified = false;
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    if (attempt > 0) await delay(2_000);
-    const current = lookup();
-    if (current === null) continue;
-    if (current !== integrity) throw new Error(`${spec} has different published contents.`);
-    verified = true;
-    break;
+  console.log(`npm accepted ${spec}. Waiting for the registry to make it available.`);
+  const deadline = Date.now() + 20 * 60_000;
+  let current = lookup();
+  while (current === null && Date.now() < deadline) {
+    await delay(15_000);
+    current = lookup();
   }
-  if (!verified) throw new Error(`${spec} has not reached the registry yet.`);
+  if (current === null) {
+    throw new Error(`npm accepted ${spec}, but it is still unavailable after 20 minutes. Check npm before retrying.`);
+  }
+  if (current !== integrity) throw new Error(`${spec} has different published contents.`);
   console.log(`Published and verified ${spec} with tag ${tag}.`);
 }

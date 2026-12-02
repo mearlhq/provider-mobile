@@ -104,7 +104,7 @@ jobs:
     if: inputs.publish
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     environment: npm
     permissions:
       contents: read
