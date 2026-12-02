@@ -1,0 +1,128 @@
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of an existing GitHub release, without the v prefix
+        type: string
+        required: true
+      publish:
+        description: Publish to npm after verifying the release archive
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'mearlhq/provider-mobile' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Download the released archive
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.(0|[1-9][0-9]*))?$ ]]; then
+            echo 'Specify a stable or beta version, for example 0.1.0-beta.1.'
+            exit 1
+          fi
+          tag="v$RELEASE_VERSION"
+          archive="mearl-provider-mobile-$RELEASE_VERSION.tgz"
+          prerelease=false
+          [[ "$RELEASE_VERSION" == *-beta.* ]] && prerelease=true
+
+          git merge-base --is-ancestor "refs/tags/$tag^{commit}" "$GITHUB_SHA"
+          gh release view "$tag" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json"
+          digest=$(jq -er --arg tag "$tag" --arg name "$archive" --argjson prerelease "$prerelease" '
+            select(.tagName == $tag and .isDraft == false and .isPrerelease == $prerelease)
+            | .assets[]
+            | select(.name == $name and .state == "uploaded")
+            | .digest
+            | select(test("^sha256:[0-9a-f]{64}$"))
+            | sub("^sha256:"; "")
+          ' "$RUNNER_TEMP/release.json")
+          gh release download "$tag" --pattern "$archive" --dir "$RUNNER_TEMP/released"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/released/$archive" | sha256sum --check
+          git checkout --detach "refs/tags/$tag"
+      - name: Rebuild the release and verify its contents
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          test "$(node -p 'require("./package.json").version')" = "$RELEASE_VERSION"
+          test "$(node -p 'require("./package.json").name')" = '@mearl/provider-mobile'
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm typecheck
+          pnpm test
+          pnpm build
+          pnpm pack --pack-destination "$RUNNER_TEMP/rebuilt"
+          archive="mearl-provider-mobile-$RELEASE_VERSION.tgz"
+          python3 - "$RUNNER_TEMP/released/$archive" "$RUNNER_TEMP/rebuilt/$archive" <<'PY'
+          import hashlib
+          import sys
+          import tarfile
+
+          def files(path):
+              result = {}
+              with tarfile.open(path, "r:gz") as archive:
+                  for entry in archive:
+                      if not entry.isfile() or entry.name in result:
+                          raise SystemExit(f"Unexpected entry in {path}: {entry.name}")
+                      with archive.extractfile(entry) as stream:
+                          result[entry.name] = (entry.mode & 0o111, hashlib.file_digest(stream, "sha256").hexdigest())
+              return result
+
+          released, rebuilt = map(files, sys.argv[1:])
+          if released != rebuilt:
+              mismatched = sorted(name for name in released.keys() | rebuilt.keys() if released.get(name) != rebuilt.get(name))
+              raise SystemExit(f"Release archive differs from the source build: {mismatched}")
+          print("Release archive matches the source build.")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-npm-package
+          path: ${{ runner.temp }}/released/
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-npm-package
+          path: release/
+      - name: Publish the verified archive
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node scripts/publish-package.mjs "release/mearl-provider-mobile-$RELEASE_VERSION.tgz" "$RELEASE_VERSION"
