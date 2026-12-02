@@ -124,7 +124,9 @@ describe('mobile Provider runtime', () => {
 
   it('requires a device ID for an ambiguous agent request and limits iOS actions', async () => {
     const { runtime } = fixture([usb, wifi]);
-    await expect(runtime.launch({ platform: 'android' })).rejects.toThrow(/MULTIPLE_DEVICES/);
+    await expect(runtime.launch({ platform: 'android' })).rejects.toThrow(
+      /MULTIPLE_DEVICES:.*mearl mobile --help.*providerOptions\.deviceId/,
+    );
     const browser = await runtime.launch({ platform: 'ios', deviceId: usb.id });
     expect(browser.control).toMatchObject({
       kind: 'provider',

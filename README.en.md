@@ -27,25 +27,17 @@ Open **Browser Manager → New → Mobile browser** and choose Android Chrome or
 
 ## CLI and agents
 
-List devices first. This command works without a browser extension and prints JSON. Omit `--platform` to check both platforms.
+Run `mearl mobile --help` for Provider help. `browser_list` returns the device choices shown in the GUI. The workflow runs without a browser extension.
 
 ```sh
-mearl-mobile devices --platform android
+mearl browser_list --local --payload '{"provider":"mobile","launchForm":{"variant":"android","values":{}}}'
 mearl browser_manage --local --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"android","deviceId":"<id from devices>"}}'
 mearl tab_list --browser '<browserId from attach>'
 mearl page_eval --browser '<browserId from attach>' --payload '{"tabId":12345,"expression":"document.title"}'
 mearl browser_manage --browser '<browserId from attach>' --payload '{"operation":"detach"}'
 ```
 
-Use `devices[].id` and the `tabId` returned by `tab_list`. For iPhone use `platform: "ios"`. The CLI can omit `deviceId` if exactly one device can be attached on the selected platform. Run `mearl get_capabilities --browser '<browserId>'` to inspect the target's capabilities.
-
-When using only the Mearl CLI, query the same device list shown in the GUI:
-
-```sh
-mearl browser_list --local --payload '{"provider":"mobile","launchForm":{"variant":"android","values":{}}}'
-```
-
-Device IDs are in `discovery.launchForm.inputSchema.properties.deviceId.options[].value`.
+Select an enabled option in `discovery.launchForm.inputSchema.properties.deviceId.options` and pass its `value` as `deviceId`. For iPhone set both `variant` and `platform` to `ios`. Omit `deviceId` if exactly one device on the selected platform can be attached. Use the `tabId` returned by `tab_list` for page actions and run `mearl get_capabilities --browser '<browserId>'` to inspect the target's capabilities.
 
 Both platforms offer tab listing, JavaScript evaluation, browser screenshots, and Console and Network diagnostics. Android Chrome also offers page snapshots and page interactions. Use `page_eval` to inspect the DOM on iOS. Start capture before reproducing the issue on the phone, then read the logs and requests.
 

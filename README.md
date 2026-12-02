@@ -27,25 +27,17 @@ npx @mearl/setup provider install @mearl/provider-mobile@beta
 
 ## CLI 和 Agent
 
-首先列出设备。命令可在没有浏览器扩展的情况下使用，输出 JSON。省略 `--platform` 可同时检查两端。
+`mearl mobile --help` 显示 Provider 帮助。用 `browser_list` 查询和 GUI 共用的设备列表，整个流程可以在没有浏览器扩展的情况下运行。
 
 ```sh
-mearl-mobile devices --platform android
+mearl browser_list --local --payload '{"provider":"mobile","launchForm":{"variant":"android","values":{}}}'
 mearl browser_manage --local --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"android","deviceId":"<id from devices>"}}'
 mearl tab_list --browser '<browserId from attach>'
 mearl page_eval --browser '<browserId from attach>' --payload '{"tabId":12345,"expression":"document.title"}'
 mearl browser_manage --browser '<browserId from attach>' --payload '{"operation":"detach"}'
 ```
 
-使用 `devices[].id` 和 `tab_list` 返回的 `tabId`。iPhone 使用 `platform: "ios"`。当所选平台恰好有一台可接入设备时，CLI 可以省略 `deviceId`。需要了解目标能力时，运行 `mearl get_capabilities --browser '<browserId>'`。
-
-只用 Mearl CLI 时，也可以查询和 GUI 共用的设备列表：
-
-```sh
-mearl browser_list --local --payload '{"provider":"mobile","launchForm":{"variant":"android","values":{}}}'
-```
-
-设备 ID 位于 `discovery.launchForm.inputSchema.properties.deviceId.options[].value`。
+从 `discovery.launchForm.inputSchema.properties.deviceId.options` 选择未禁用的设备，把 `value` 作为 `deviceId`。iPhone 的 `variant` 和 `platform` 都填 `ios`。当所选平台恰好有一台可接入设备时，可以省略 `deviceId`。使用 `tab_list` 返回的 `tabId` 操作页面，用 `mearl get_capabilities --browser '<browserId>'` 查看可用能力。
 
 两端提供标签页列表、JavaScript 求值、浏览器截图以及 Console 和 Network 诊断。Android Chrome 还提供页面快照和页面交互。iOS 可通过 `page_eval` 读取 DOM。开启采集后在手机上重现问题，再查看日志和请求。
 

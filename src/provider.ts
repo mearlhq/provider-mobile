@@ -186,7 +186,7 @@ export class MobileProvider {
     const phone = deviceId ? devices.find(candidate => candidate.id === deviceId) : ready[0];
     if (!deviceId && ready.length > 1)
       throw new Error(
-        `MULTIPLE_DEVICES: Run mearl-mobile devices --platform ${platform} and supply deviceId.`,
+        `MULTIPLE_DEVICES: See mearl mobile --help for the ${platform} device query, then supply providerOptions.deviceId.`,
       );
     if (!phone || phone.status !== 'ready')
       throw new Error(

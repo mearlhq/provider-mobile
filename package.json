@@ -1,6 +1,6 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "Debug existing Android Chrome and iOS Safari tabs with Mearl",
   "type": "module",
   "license": "Apache-2.0",
@@ -21,11 +21,8 @@
     "README.en.md",
     "LICENSE"
   ],
-  "bin": {
-    "mearl-mobile": "./dist/bin.js"
-  },
   "scripts": {
-    "build": "rm -rf dist/ && tsc && chmod +x dist/bin.js",
+    "build": "rm -rf dist/ && tsc",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "pnpm build"
@@ -57,8 +54,8 @@
         "openOperation": "attach",
         "documentationUrl": "https://github.com/mearlhq/provider-mobile#readme",
         "help": [
-          "运行 mearl-mobile devices --platform android 或 --platform ios，以 JSON 列出设备和准备提示。",
-          "传 providerOptions.platform 和列表返回的 providerOptions.deviceId。省略 deviceId 时仅在有一个可用设备的情况下接入。",
+          "列出 Android 设备：mearl browser_list --local --payload '{\"provider\":\"mobile\",\"launchForm\":{\"variant\":\"android\",\"values\":{}}}'。查询 iPhone 时将 variant 设为 ios。",
+          "从 discovery.launchForm.inputSchema.properties.deviceId.options 选择未禁用的设备，把 value 作为 providerOptions.deviceId。仅有一台可用设备时可省略 deviceId。",
           "在手机上打开已有页面。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。",
           "使用返回的 browserId 调用 tab_list。调试结束使用 browser_manage detach 断开，保留手机浏览器和标签页。"
         ],
