@@ -8,10 +8,10 @@ USB attachment, JavaScript evaluation, and page screenshots have been verified o
 
 ## Installation and setup
 
-Use Mearl 3.3 or later. Install the beta from npm:
+Use Mearl 3.3 or later. Install from npm:
 
 ```sh
-npx @mearl/setup provider install @mearl/provider-mobile@beta
+npx @mearl/setup provider install @mearl/provider-mobile
 ```
 
 Install the tools for your platform:

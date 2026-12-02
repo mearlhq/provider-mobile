@@ -1,6 +1,6 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0",
   "description": "Debug existing Android Chrome and iOS Safari tabs with Mearl",
   "type": "module",
   "license": "Apache-2.0",

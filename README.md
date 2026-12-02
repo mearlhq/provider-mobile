@@ -8,10 +8,10 @@
 
 ## 安装和准备
 
-使用 Mearl 3.3 或更新版本。从 npm 安装预览版：
+使用 Mearl 3.3 或更新版本。从 npm 安装：
 
 ```sh
-npx @mearl/setup provider install @mearl/provider-mobile@beta
+npx @mearl/setup provider install @mearl/provider-mobile
 ```
 
 两种平台只需要安装各自的工具：
