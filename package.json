@@ -1,0 +1,156 @@
+{
+  "name": "@mearl/provider-mobile",
+  "version": "0.1.0-beta.1",
+  "description": "Debug existing Android Chrome and iOS Safari tabs with Mearl",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mearlhq/provider-mobile.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "bin": {
+    "mearl-mobile": "./dist/bin.js"
+  },
+  "scripts": {
+    "build": "rm -rf dist/ && tsc && chmod +x dist/bin.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "pnpm build"
+  },
+  "dependencies": {
+    "@mearl/browser-core": "3.3.0",
+    "@mearl/client": "3.3.0",
+    "@mearl/native-host": "3.3.0",
+    "@mearl/provider": "3.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.9.1",
+    "typescript": "^5.8.3",
+    "vitest": "4.1.12"
+  },
+  "mearl": {
+    "provider": {
+      "providerId": "mobile",
+      "name": "Mobile browser",
+      "protocolVersion": 3,
+      "entry": "./dist/runtime.js",
+      "browserType": {
+        "name": "手机浏览器",
+        "locales": {
+          "en": {
+            "name": "Mobile browser"
+          }
+        },
+        "openOperation": "attach",
+        "documentationUrl": "https://github.com/mearlhq/provider-mobile#readme",
+        "help": [
+          "运行 mearl-mobile devices --platform android 或 --platform ios，以 JSON 列出设备和准备提示。",
+          "传 providerOptions.platform 和列表返回的 providerOptions.deviceId。省略 deviceId 时仅在有一个可用设备的情况下接入。",
+          "在手机上打开已有页面。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。",
+          "使用返回的 browserId 调用 tab_list。调试结束使用 browser_manage detach 断开，保留手机浏览器和标签页。"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "platform": {
+              "type": "string",
+              "enum": [
+                "android",
+                "ios"
+              ],
+              "formHidden": true
+            },
+            "deviceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "platform"
+          ],
+          "additionalProperties": false
+        },
+        "dynamicLaunchForm": true,
+        "launchForm": {
+          "variant": "android",
+          "values": {
+            "platform": "android"
+          },
+          "dynamicFields": [
+            "deviceId"
+          ],
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "deviceId": {
+                "type": "string",
+                "title": "手机",
+                "placeholder": "选择一台设备",
+                "locales": {
+                  "en": {
+                    "title": "Phone",
+                    "placeholder": "Select a device"
+                  }
+                },
+                "minLength": 1,
+                "maxLength": 256,
+                "options": []
+              }
+            },
+            "required": [
+              "deviceId"
+            ],
+            "additionalProperties": false
+          },
+          "variants": [
+            {
+              "id": "android",
+              "title": "Android Chrome",
+              "description": "通过 USB 或无线调试连接已授权的设备，然后在手机上打开 Chrome。",
+              "locales": {
+                "en": {
+                  "description": "Authorize the device over USB or wireless debugging, then open Chrome on the phone."
+                }
+              },
+              "values": {
+                "platform": "android"
+              }
+            },
+            {
+              "id": "ios",
+              "title": "iOS Safari",
+              "description": "让 iPhone 信任这台电脑，开启 Safari 的 Web 检查器并打开页面。",
+              "locales": {
+                "en": {
+                  "description": "Trust this computer on the iPhone, enable Safari Web Inspector, and open a page."
+                }
+              },
+              "values": {
+                "platform": "ios"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "homepage": "https://github.com/mearlhq/provider-mobile#readme",
+  "bugs": {
+    "url": "https://github.com/mearlhq/provider-mobile/issues"
+  },
+  "packageManager": "pnpm@10.34.5"
+}
