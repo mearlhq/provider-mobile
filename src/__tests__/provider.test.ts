@@ -122,7 +122,7 @@ describe('mobile Provider runtime', () => {
     expect(publish).toHaveBeenLastCalledWith([]);
   });
 
-  it('requires a device ID for an ambiguous agent request and limits iOS actions', async () => {
+  it('requires a device ID for an ambiguous agent request and advertises mobile actions on iOS', async () => {
     const { runtime } = fixture([usb, wifi]);
     await expect(runtime.launch({ platform: 'android' })).rejects.toThrow(
       /MULTIPLE_DEVICES:.*mearl mobile --help.*providerOptions\.deviceId/,
@@ -130,11 +130,31 @@ describe('mobile Provider runtime', () => {
     const browser = await runtime.launch({ platform: 'ios', deviceId: usb.id });
     expect(browser.control).toMatchObject({
       kind: 'provider',
-      capabilities: { actions: expect.arrayContaining(['page_eval', 'get_logs']) },
+      capabilities: { actions: expect.arrayContaining(['page_snapshot', 'page_click', 'page_type', 'page_scroll', 'page_wait', 'page_navigate']) },
     });
     await expect(
-      runtime.invokeAction({ browserId: browser.browserId, action: 'page_snapshot', data: {} }),
+      runtime.invokeAction({ browserId: browser.browserId, action: 'tab_close', data: {} }),
     ).rejects.toThrow(/does not support/);
+  });
+
+  it('routes Safari URL navigation, refresh, typing, scrolling, and waiting to the Native Host', async () => {
+    const { runtime, invoke } = fixture([usb]);
+    const { browserId } = await runtime.launch({ platform: 'ios' });
+
+    const actions = [
+      { action: 'page_navigate', data: { tabId: 12, url: 'https://example.com/' } },
+      { action: 'page_navigate', data: { tabId: 12, refresh: true } },
+      { action: 'page_type', data: { tabId: 12, selector: 'input', text: 'test' } },
+      { action: 'page_scroll', data: { tabId: 12, direction: 'down' } },
+      { action: 'page_wait', data: { tabId: 12, selector: 'button', state: 'visible' } },
+    ] as const;
+    for (const input of actions) {
+      const request = { browserId, ...input };
+      await runtime.invokeAction(request);
+      expect(invoke).toHaveBeenLastCalledWith(expect.objectContaining(request));
+    }
+
+    expect(invoke).toHaveBeenCalledTimes(actions.length);
   });
 
   it('cleans up a failed attach and publishes link loss before allowing a new attach', async () => {

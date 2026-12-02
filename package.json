@@ -1,6 +1,6 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Debug existing Android Chrome and iOS Safari tabs with Mearl",
   "type": "module",
   "license": "Apache-2.0",
@@ -35,6 +35,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.9.1",
+    "happy-dom": "21.0.4",
     "typescript": "^5.8.3",
     "vitest": "4.1.12"
   },

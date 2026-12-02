@@ -124,8 +124,8 @@ export async function discoverPhones(
         message: missing
           ? installHelp[platform]
           : {
-              en: `Device discovery failed. Verify ${platform === 'android' ? 'adb devices -l' : 'pymobiledevice3 usbmux list --simple'} on this computer.`,
-              zh: `未能读取设备列表。请在这台电脑上检查 ${platform === 'android' ? 'adb devices -l' : 'pymobiledevice3 usbmux list --simple'} 的输出。`,
+              en: 'Could not read the device list. Check the connection and authorization, then refresh the device list in Mearl.',
+              zh: '未能读取设备列表。请检查设备连接和授权，然后在 Mearl 中刷新设备列表。',
             },
       },
     };

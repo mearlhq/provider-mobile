@@ -10,6 +10,7 @@ import {
   type ProviderStringSchema,
 } from '@mearl/provider';
 import { discoverPhones, phoneHelp, type Message, type Phone, type Platform } from './devices.js';
+import { SafariActions } from './safari-actions.js';
 import {
   openBrowserConnection,
   openDebugLink,
@@ -25,24 +26,21 @@ const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.
 const metadata = manifest.mearl.provider;
 const initialForm = metadata.browserType.launchForm!;
 const deviceField = initialForm.inputSchema.properties.deviceId as ProviderStringSchema;
-const inspectionActions = [
+const supportedActions = [
   'browser_release',
   'tab_list',
+  'page_navigate',
   'page_eval',
   'page_screenshot',
   'capture_checkpoint',
   'tab_checkpoint',
   'get_logs',
   'get_requests',
-] satisfies ProviderAction[];
-const androidActions = [
-  ...inspectionActions,
   'page_snapshot',
   'page_click',
   'page_type',
   'page_scroll',
   'page_wait',
-  'page_navigate',
 ] satisfies ProviderAction[];
 
 const connectionLabels: Record<Phone['connection'], string> = {
@@ -76,6 +74,7 @@ interface AttachedPhone {
   browser: ProviderBrowser;
   link?: DebugLink;
   connection?: BrowserConnection;
+  safari?: SafariActions;
   cleanup?: Promise<void>;
   missedProbes: number;
 }
@@ -123,7 +122,7 @@ export class MobileProvider {
         const entry = this.phones.get(request.browserId);
         if (!entry?.connection || entry.browser.status !== 'connected')
           throw new Error('Phone disconnected. Reconnect it and attach again.');
-        return entry.connection.invoke(request);
+        return entry.safari ? entry.safari.invoke(request) : entry.connection.invoke(request);
       },
     };
     this.server = createProviderServer({ definition });
@@ -227,7 +226,7 @@ export class MobileProvider {
         control: {
           kind: 'provider',
           capabilities: {
-            actions: platform === 'android' ? androidActions : inspectionActions,
+            actions: supportedActions,
             screenshot: 'native',
           },
         },
@@ -236,7 +235,8 @@ export class MobileProvider {
         operations: ['detach'],
         details: { platform, connection: phone.connection },
       };
-      this.phones.set(browserId, { browser, link, connection, missedProbes: 0 });
+      const safari = platform === 'ios' ? new SafariActions(connection) : undefined;
+      this.phones.set(browserId, { browser, link, connection, safari, missedProbes: 0 });
       this.publish();
       return browser;
     } catch (error) {
@@ -262,6 +262,7 @@ export class MobileProvider {
       }
       await connection?.dispose();
       entry.connection = undefined;
+      entry.safari = undefined;
       await entry.link?.dispose();
       entry.link = undefined;
     };
