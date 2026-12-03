@@ -20,10 +20,16 @@ importers:
       '@mearl/provider':
         specifier: 3.3.0
         version: 3.3.0
+      ws:
+        specifier: 8.23.1
+        version: 8.23.1
     devDependencies:
       '@types/node':
         specifier: ^24.9.1
         version: 24.19.4
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       happy-dom:
         specifier: 21.0.4
         version: 21.0.4

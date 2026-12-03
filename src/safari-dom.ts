@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import type { DOMSnapshotCapture } from '@mearl/browser-core';
+import type { DOMSnapshotCapture, PageDragElementCoords, PageDragEndpoint, PageDragPoint } from '@mearl/browser-core';
 
 export interface SafariRef {
   captureId: string;
@@ -11,7 +11,45 @@ export interface SafariCapture {
   capture: DOMSnapshotCapture;
   viewportIds: number[];
   truncated: boolean;
+  hasFrames?: boolean;
   error?: string;
+}
+
+export type SafariDragTarget = SafariRef | PageDragEndpoint;
+
+export function resolveSafariDragTargets(
+  key: string,
+  from: SafariDragTarget,
+  to: SafariDragTarget,
+  coordinates: (this: Node) => PageDragElementCoords | null,
+) {
+  const page = globalThis as unknown as Record<symbol, Map<string, Node[]> | undefined>;
+  function position(target: SafariDragTarget, scroll: boolean): PageDragPoint | PageDragElementCoords | { error: string } {
+    if (typeof target !== 'string' && 'x' in target) return target;
+    let node: Node | null | undefined;
+    if (typeof target === 'string') {
+      try { node = document.querySelector(target); }
+      catch { return { error: `Invalid CSS selector: ${target}` }; }
+      if (!node) return { error: `Element not found: ${target}` };
+    } else {
+      node = page[Symbol.for(key)]?.get(target.captureId)?.[target.index];
+      if (!node?.isConnected || node.getRootNode({ composed: true }) !== document) {
+        return { error: 'Snapshot ref is stale. Run page_snapshot again.' };
+      }
+    }
+    if (scroll) {
+      const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element;
+      element?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    }
+    const result = coordinates.call(node);
+    if (!result || result.error) return { error: result?.error ?? 'Cannot resolve element coordinates' };
+    return result;
+  }
+  const start = position(from, true);
+  if (!('x' in start)) return start;
+  const end = position(to, false);
+  if (!('x' in end)) return end;
+  return { start, end };
 }
 
 /** Serialized into the inspected document. Only the two most recent captures per key are retained. */
@@ -30,8 +68,12 @@ export function captureSafariDom(
   let root: Node | null = document;
   if (rootRef) {
     root = page[Symbol.for(rootRef.key)]?.get(rootRef.captureId)?.[rootRef.index] ?? null;
-    if (!root?.isConnected || root.getRootNode() !== document) return failed('Snapshot ref is stale. Run page_snapshot again.');
-    for (let step = 0; step < ancestorDepth && root.parentNode; step++) root = root.parentNode;
+    if (!root?.isConnected || root.getRootNode({ composed: true }) !== document) return failed('Snapshot ref is stale. Run page_snapshot again.');
+    for (let step = 0; step < ancestorDepth; step++) {
+      const parent: Node | null = root.parentNode;
+      if (!parent) break;
+      root = parent instanceof ShadowRoot ? parent.host : parent;
+    }
   } else if (rootSelector) {
     try { root = document.querySelector(rootSelector); }
     catch { return failed(`Invalid CSS selector: ${rootSelector}`); }
@@ -64,6 +106,7 @@ export function captureSafariDom(
   const maxVisitedNodes = 1600;
   let visited = 0;
   let truncated = false;
+  let hasFrames = false;
 
   function visit(node: Node, parent: number, depth: number): void {
     if (++visited > maxVisitedNodes || depth > 80) { truncated = true; return; }
@@ -73,6 +116,7 @@ export function captureSafariDom(
       if (element.matches('head, script, style, template, noscript, [hidden], [inert]')) return;
       const style = getComputedStyle(element);
       if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return;
+      hasFrames ||= element.matches('iframe, frame');
     }
     if (node.nodeType === 3 && !node.nodeValue?.trim()) return;
     const index = refs.push(node) - 1;
@@ -85,8 +129,9 @@ export function captureSafariDom(
     nodes.attributes.push(attributes);
     let bounds = element?.getBoundingClientRect();
     if (element) {
+      const elementRoot = element.getRootNode() as Document | ShadowRoot;
       const labelledBy = element.getAttribute('aria-labelledby')?.trim().split(/\s+/)
-        .map(id => document.getElementById(id)?.textContent?.trim()).filter(Boolean).join(' ');
+        .map(id => elementRoot.getElementById(id)?.textContent?.trim()).filter(Boolean).join(' ');
       const control = element as HTMLInputElement;
       const label = labelledBy || element.getAttribute('aria-label') ||
         Array.from(control.labels ?? []).map(item => item.textContent?.trim()).filter(Boolean).join(' ');
@@ -113,7 +158,9 @@ export function captureSafariDom(
         viewportIds.push(index);
       }
     }
-    for (let child = node.firstChild; child; child = child.nextSibling) {
+    const assigned = element?.tagName === 'SLOT' ? (element as HTMLSlotElement).assignedNodes() : [];
+    const children = assigned.length ? assigned : (element?.shadowRoot ?? node).childNodes;
+    for (const child of Array.from(children)) {
       if (visited >= maxVisitedNodes) { truncated = true; break; }
       visit(child, index, depth + 1);
     }
@@ -122,7 +169,7 @@ export function captureSafariDom(
   visit(root, -1, 0);
   registry.set(captureId, refs);
   if (registry.size > 2) registry.delete(registry.keys().next().value!);
-  return { capture: { strings, documents: [{ nodes, layout }] }, viewportIds, truncated };
+  return { capture: { strings, documents: [{ nodes, layout }] }, viewportIds, truncated, hasFrames };
 }
 
 /** Serialized alongside a shared Mearl DOM action to bind it to the original live node. */
@@ -135,8 +182,29 @@ export function runOnSafariRef(
 ): unknown {
   const page = globalThis as unknown as Record<symbol, Map<string, Node[]> | undefined>;
   const node = page[Symbol.for(key)]?.get(captureId)?.[index];
-  if (!node?.isConnected || node.getRootNode() !== document) {
+  if (!node?.isConnected || node.getRootNode({ composed: true }) !== document) {
     return { error: 'Snapshot ref is stale. Run page_snapshot again.' };
   }
   return run(node, ...args);
+}
+
+export function hoverOnSafariNode(node: Node | null, key: string) {
+  const element = node?.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element | null;
+  if (!element?.isConnected) return { error: 'page_hover: Element is unavailable.' };
+  element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  const rect = element.getBoundingClientRect();
+  if (!rect.width || !rect.height) return { error: 'page_hover: Element has no visible bounds.' };
+  const page = globalThis as unknown as Record<symbol, WeakRef<Element> | undefined>;
+  const slot = Symbol.for(key);
+  const previous = page[slot]?.deref();
+  const position = { clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2 };
+  if (previous !== element) {
+    previous?.dispatchEvent(new MouseEvent('mouseout', { ...position, bubbles: true, relatedTarget: element }));
+    previous?.dispatchEvent(new MouseEvent('mouseleave', { ...position, relatedTarget: element }));
+    element.dispatchEvent(new MouseEvent('mouseover', { ...position, bubbles: true, relatedTarget: previous }));
+    element.dispatchEvent(new MouseEvent('mouseenter', { ...position, relatedTarget: previous }));
+  }
+  element.dispatchEvent(new MouseEvent('mousemove', { ...position, bubbles: true }));
+  page[slot] = new WeakRef(element);
+  return { hovered: true, tag: element.tagName.toLowerCase(), text: (element.textContent ?? '').trim().slice(0, 100) };
 }

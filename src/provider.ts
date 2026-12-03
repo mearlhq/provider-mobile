@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
+  isBrowserCapabilityAction,
+  isPageActAction,
+  PageActionPreconditionError,
+  runActionBatch,
+  splitObservedActionPayload,
+  type RunActionsParams,
+} from '@mearl/browser-core';
+import {
   createProviderServer,
   type BrowserProviderDefinition,
   type ProviderAction,
@@ -10,6 +18,9 @@ import {
   type ProviderStringSchema,
 } from '@mearl/provider';
 import { discoverPhones, phoneHelp, type Message, type Phone, type Platform } from './devices.js';
+import { discoverAndroidWebViews, type AndroidWebView } from './android-webviews.js';
+import { AdbFiles } from './adb-files.js';
+import { launchPhoneBrowser } from './browser-launch.js';
 import { SafariActions } from './safari-actions.js';
 import {
   openBrowserConnection,
@@ -36,11 +47,41 @@ const supportedActions = [
   'tab_checkpoint',
   'get_logs',
   'get_requests',
+  'get_events',
   'page_snapshot',
+  'page_frames',
+  'page_inspect',
   'page_click',
+  'page_drag',
+  'page_press',
   'page_type',
   'page_scroll',
   'page_wait',
+  'run_actions',
+] satisfies ProviderAction[];
+
+const androidActions = [
+  ...supportedActions,
+  'tab_open',
+  'tab_close',
+  'page_hover',
+  'get_cookie',
+  'set_cookie',
+  'send_request',
+  'set_mock',
+  'get_mocks',
+  'set_rule',
+  'get_rules',
+  'set_timezone',
+  'page_upload',
+  'page_download',
+  'page_call_tool',
+] satisfies ProviderAction[];
+
+const androidWebViewActions = [...supportedActions, 'page_hover'] satisfies ProviderAction[];
+const iosActions = [
+  ...supportedActions, 'tab_open', 'tab_close', 'get_cookie', 'set_cookie', 'send_request',
+  'set_mock', 'get_mocks', 'set_rule', 'get_rules', 'page_upload', 'page_hover',
 ] satisfies ProviderAction[];
 
 const connectionLabels: Record<Phone['connection'], string> = {
@@ -65,8 +106,8 @@ function option(phone: Phone) {
   };
 }
 
-function browserIdFor(platform: Platform, phone: Phone): string {
-  const key = createHash('sha256').update(phone.id).digest('hex').slice(0, 20);
+function browserIdFor(platform: Platform, phone: Phone, webview?: AndroidWebView): string {
+  const key = createHash('sha256').update(webview ? `${phone.id}\0${webview.socket}` : phone.id).digest('hex').slice(0, 20);
   return `${platform}:${key}`;
 }
 
@@ -75,12 +116,16 @@ interface AttachedPhone {
   link?: DebugLink;
   connection?: BrowserConnection;
   safari?: SafariActions;
+  webview?: AndroidWebView;
+  files?: AdbFiles;
   cleanup?: Promise<void>;
   missedProbes: number;
 }
 
 const defaults = {
   discover: discoverPhones,
+  discoverWebViews: discoverAndroidWebViews,
+  launchBrowser: launchPhoneBrowser,
   openLink: openDebugLink,
   openConnection: openBrowserConnection,
   probe: probeLink,
@@ -88,7 +133,7 @@ const defaults = {
 
 export class MobileProvider {
   private readonly phones = new Map<string, AttachedPhone>();
-  private readonly attaching = new Map<string, Promise<ProviderBrowser>>();
+  private readonly opening = new Map<string, { browser: Promise<ProviderBrowser>; attachExisting: boolean }>();
   private readonly shutdown = new AbortController();
   private timer?: ReturnType<typeof setInterval>;
   private monitoring = false;
@@ -104,9 +149,9 @@ export class MobileProvider {
       },
       browserType: metadata.browserType,
       listBrowsers: () => this.list(),
-      getLaunchForm: ({ variant }) => this.launchForm(variant === 'ios' ? 'ios' : 'android'),
-      launch: ({ platform, deviceId }) =>
-        this.attach(platform as Platform, deviceId as string | undefined),
+      getLaunchForm: ({ variant, values }) => this.launchForm(variant, values.deviceId),
+      launch: ({ platform, deviceId, webview, attachExisting }) =>
+        this.open(platform as Platform, deviceId as string | undefined, webview as string | undefined, attachExisting === true),
       detach: async ({ browserId }) => {
         const entry = this.phones.get(browserId);
         if (!entry) throw new Error('Mobile browser is no longer attached.');
@@ -121,7 +166,29 @@ export class MobileProvider {
       handleAction: request => {
         const entry = this.phones.get(request.browserId);
         if (!entry?.connection || entry.browser.status !== 'connected')
-          throw new Error('Phone disconnected. Reconnect it and attach again.');
+          throw new Error('Phone disconnected. Reconnect it and run browser_manage launch again.');
+        if (request.action === 'run_actions') {
+          return runActionBatch((request.data ?? {}) as unknown as RunActionsParams, async (action, payload) => {
+            if (!isBrowserCapabilityAction(action) || entry.browser.control.kind !== 'provider' ||
+                !entry.browser.control.capabilities.actions.includes(action)) {
+              throw new PageActionPreconditionError(`Mobile browser does not support ${action}`);
+            }
+            const data = isPageActAction(action)
+              ? { ...splitObservedActionPayload(action, payload).actionData, observe: false }
+              : payload;
+            const result = await this.server.runtime.invokeAction({ ...request, action, data });
+            return { success: true, data: result };
+          });
+        }
+        if (request.action === 'tab_list' && entry.webview) {
+          const { process, packageId } = entry.webview;
+          return entry.connection.invoke(request).then(result => {
+            const listing = result as { tabs: Record<string, unknown>[] };
+            return { ...listing, tabs: listing.tabs.map(tab => ({ ...tab, appName: process, ...(packageId ? { packageId } : {}) })) };
+          });
+        }
+        if (entry.files && (request.action === 'page_upload' || request.action === 'page_download'))
+          return entry.files.invoke(request);
         return entry.safari ? entry.safari.invoke(request) : entry.connection.invoke(request);
       },
     };
@@ -138,7 +205,7 @@ export class MobileProvider {
   async stop(): Promise<void> {
     clearInterval(this.timer);
     this.shutdown.abort(new Error('Mobile Provider is shutting down.'));
-    await Promise.allSettled(this.attaching.values());
+    await Promise.allSettled([...this.opening.values()].map(entry => entry.browser));
     await Promise.allSettled([...this.phones.values()].map(entry => this.disconnect(entry)));
     this.phones.clear();
     await this.server.stop();
@@ -152,14 +219,16 @@ export class MobileProvider {
     this.server.updateBrowsers(this.list());
   }
 
-  private async launchForm(platform: Platform): Promise<ProviderLaunchForm> {
+  private async launchForm(variant: string | undefined, deviceId?: unknown): Promise<ProviderLaunchForm> {
+    const platform = variant === 'ios' || variant === 'ios-webview' ? 'ios' : 'android';
+    const attachExisting = variant === 'ios-webview';
     const { devices, problem } = await this.deps.discover(platform);
     const ready = devices.filter(phone => phone.status === 'ready');
     const message = problem?.message ?? (ready.length ? undefined : phoneHelp[platform]);
-    return {
+    const form: ProviderLaunchForm = {
       ...initialForm,
-      variant: platform,
-      values: { platform },
+      variant: attachExisting ? 'ios-webview' : platform,
+      values: { platform, ...(attachExisting ? { attachExisting: true } : {}) },
       inputSchema: {
         ...initialForm.inputSchema,
         properties: {
@@ -173,11 +242,43 @@ export class MobileProvider {
       blocked: !ready.length,
       ...(message ? { message: message.zh, locales: { en: { message: message.en } } } : {}),
     };
+    if (variant !== 'android-webview') return form;
+    const selected = typeof deviceId === 'string' ? ready.find(phone => phone.id === deviceId)
+      : ready.length === 1 ? ready[0] : undefined;
+    const views = selected ? await this.deps.discoverWebViews(selected).catch(() => []) : [];
+    const webviewMessage = selected && !views.length ? {
+      zh: '请在手机上打开已开启 WebView 调试的 App 网页，然后重新查询。',
+      en: 'Open a page in an app that enables WebView debugging, then query again.',
+    } : message;
+    return {
+      ...form,
+      variant: 'android-webview',
+      values: { platform, ...(selected ? { deviceId: selected.id } : {}) },
+      dynamicFields: ['deviceId', 'webview'],
+      blocked: Boolean(form.blocked || (selected && !views.length)),
+      inputSchema: {
+        ...form.inputSchema,
+        properties: {
+          ...form.inputSchema.properties,
+          webview: {
+            type: 'string',
+            title: 'App 网页',
+            locales: { en: { title: 'App WebView' } },
+            options: views.map(view => ({ value: view.socket, label: view.process })),
+            ...(views.length === 1 ? { default: views[0].socket } : {}),
+          },
+        },
+        required: ['deviceId', 'webview'],
+      },
+      ...(webviewMessage ? { message: webviewMessage.zh, locales: { en: { message: webviewMessage.en } } } : {}),
+    };
   }
 
-  private async attach(platform: Platform, deviceId?: string): Promise<ProviderBrowser> {
+  private async open(platform: Platform, deviceId?: string, socket?: string, attachExisting = false): Promise<ProviderBrowser> {
     const signal = this.shutdown.signal;
     signal.throwIfAborted();
+    if (socket && platform !== 'android') throw new Error('webview selects an Android App WebView.');
+    if (attachExisting && platform !== 'ios') throw new Error('attachExisting selects the current iOS inspectable pages.');
     const { devices, problem } = await this.deps.discover(platform);
     signal.throwIfAborted();
     if (problem) throw new Error(`${problem.code}: ${problem.message.en}`);
@@ -192,17 +293,34 @@ export class MobileProvider {
         `DEVICE_NOT_READY: ${deviceState[phone?.status ?? 'ready']?.en ?? phoneHelp[platform].en}`,
       );
 
-    const browserId = browserIdFor(platform, phone);
-    const currentAttach = this.attaching.get(browserId);
-    if (currentAttach) return currentAttach;
+    const webview = socket ? (await this.deps.discoverWebViews(phone)).find(view => view.socket === socket) : undefined;
+    if (socket && !webview) throw new Error('WEBVIEW_NOT_FOUND: Open the app page and query the Android WebView launch form again.');
+    const browserId = browserIdFor(platform, phone, webview);
+    const current = this.opening.get(browserId);
+    const launchSafari = platform === 'ios' && !attachExisting;
+    if (current && (!launchSafari || !current.attachExisting)) return current.browser;
     const existing = this.phones.get(browserId);
-    if (existing?.browser.status === 'connected') return existing.browser;
-    const attachment = this.connect(platform, phone, browserId, existing);
-    this.attaching.set(browserId, attachment);
+    const connected = current?.browser ?? (existing?.browser.status === 'connected' ? Promise.resolve(existing.browser) : undefined);
+    if (connected && !launchSafari) return connected;
+    const browser = connected
+      ? connected.then(async connectedBrowser => {
+        const ensureAttached = () => {
+          signal.throwIfAborted();
+          if (this.phones.get(browserId)?.browser !== connectedBrowser)
+            throw new Error('Phone disconnected. Reconnect it and run browser_manage launch again.');
+        };
+        ensureAttached();
+        await this.deps.launchBrowser(platform, phone, signal);
+        ensureAttached();
+        return connectedBrowser;
+      })
+      : this.connect(platform, phone, browserId, existing, webview, attachExisting);
+    const opening = { browser, attachExisting };
+    this.opening.set(browserId, opening);
     try {
-      return await attachment;
+      return await browser;
     } finally {
-      this.attaching.delete(browserId);
+      if (this.opening.get(browserId) === opening) this.opening.delete(browserId);
     }
   }
 
@@ -211,32 +329,42 @@ export class MobileProvider {
     phone: Phone,
     browserId: string,
     previous?: AttachedPhone,
+    webview?: AndroidWebView,
+    attachExisting = false,
   ): Promise<ProviderBrowser> {
     if (previous) await this.disconnect(previous);
     const signal = this.shutdown.signal;
-    const link = await this.deps.openLink(platform, phone, signal);
+    if (!webview && !attachExisting) await this.deps.launchBrowser(platform, phone, signal);
+    const link = await (webview
+      ? this.deps.openLink(platform, phone, signal, webview.socket)
+      : this.deps.openLink(platform, phone, signal));
     let connection: BrowserConnection | undefined;
     try {
       connection = await this.deps.openConnection(link.endpoint, browserId, signal);
       signal.throwIfAborted();
       const browser: ProviderBrowser = {
         browserId,
-        name: `${platform === 'android' ? 'Android Chrome' : 'iOS Safari'} · ${phone.name} · ${browserId.slice(-6)}`,
+        name: `${webview ? webview.process : platform === 'android' ? 'Android Chrome' : 'iOS Web Inspector'} · ${phone.name} · ${browserId.slice(-6)}`,
         status: 'connected',
         control: {
           kind: 'provider',
           capabilities: {
-            actions: supportedActions,
+            actions: webview ? androidWebViewActions : platform === 'android' ? androidActions : iosActions,
             screenshot: 'native',
+            ...(platform === 'android' && !webview ? { nativeDialogs: true as const } : {}),
           },
         },
         ownership: 'attached',
         persistence: 'ephemeral',
         operations: ['detach'],
-        details: { platform, connection: phone.connection },
+        details: {
+          platform, connection: phone.connection,
+          ...(webview ? { appName: webview.process, ...(webview.packageId ? { packageId: webview.packageId } : {}) } : {}),
+        },
       };
-      const safari = platform === 'ios' ? new SafariActions(connection) : undefined;
-      this.phones.set(browserId, { browser, link, connection, safari, missedProbes: 0 });
+      const safari = platform === 'ios' ? new SafariActions(connection, link.safari) : undefined;
+      const files = platform === 'android' && !webview ? new AdbFiles(phone, connection, link.endpoint) : undefined;
+      this.phones.set(browserId, { browser, link, connection, safari, webview, files, missedProbes: 0 });
       this.publish();
       return browser;
     } catch (error) {
@@ -251,6 +379,7 @@ export class MobileProvider {
     const connection = entry.connection;
     entry.browser = { ...entry.browser, status: 'running_disconnected', control: { kind: 'none' } };
     const cleanup = async () => {
+      const fileCleanup = entry.files?.dispose();
       if (release) {
         await connection
           ?.invoke({
@@ -260,11 +389,16 @@ export class MobileProvider {
           })
           .catch(() => {});
       }
-      await connection?.dispose();
-      entry.connection = undefined;
-      entry.safari = undefined;
-      await entry.link?.dispose();
-      entry.link = undefined;
+      try {
+        await connection?.dispose();
+      } finally {
+        entry.connection = undefined;
+        entry.safari = undefined;
+        entry.files = undefined;
+        const link = entry.link;
+        entry.link = undefined;
+        await Promise.all([fileCleanup, link?.dispose()]);
+      }
     };
     entry.cleanup = cleanup().finally(() => {
       entry.cleanup = undefined;

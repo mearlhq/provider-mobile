@@ -1,7 +1,7 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.1.1",
-  "description": "Debug existing Android Chrome and iOS Safari tabs with Mearl",
+  "version": "0.2.0",
+  "description": "Open and debug Android Chrome and iOS Safari with Mearl",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
@@ -31,10 +31,12 @@
     "@mearl/browser-core": "3.3.0",
     "@mearl/client": "3.3.0",
     "@mearl/native-host": "3.3.0",
-    "@mearl/provider": "3.3.0"
+    "@mearl/provider": "3.3.0",
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@types/node": "^24.9.1",
+    "@types/ws": "^8.18.2",
     "happy-dom": "21.0.4",
     "typescript": "^5.8.3",
     "vitest": "4.1.12"
@@ -52,13 +54,14 @@
             "name": "Mobile browser"
           }
         },
-        "openOperation": "attach",
         "documentationUrl": "https://github.com/mearlhq/provider-mobile#readme",
         "help": [
           "列出 Android 设备：mearl browser_list --local --payload '{\"provider\":\"mobile\",\"launchForm\":{\"variant\":\"android\",\"values\":{}}}'。查询 iPhone 时将 variant 设为 ios。",
           "从 discovery.launchForm.inputSchema.properties.deviceId.options 选择未禁用的设备，把 value 作为 providerOptions.deviceId。仅有一台可用设备时可省略 deviceId。",
-          "在手机上打开已有页面。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。",
-          "使用返回的 browserId 调用 tab_list。调试结束使用 browser_manage detach 断开，保留手机浏览器和标签页。"
+          "Android App WebView 使用 android-webview 启动表单。选择设备后，把 webview.options 中的 value 作为 providerOptions.webview；App 必须开启 WebView 调试。",
+          "使用 browser_manage launch 启动手机浏览器。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。",
+          "使用返回的 browserId 调用 tab_list。如果 Safari 没有可调试网页，请解锁 iPhone，在 Safari 打开一个网页后再查询。",
+          "调试结束使用 browser_manage detach 断开，保留手机浏览器和标签页。"
         ],
         "inputSchema": {
           "type": "object",
@@ -75,6 +78,15 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 256
+            },
+            "webview": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "attachExisting": {
+              "type": "boolean",
+              "formHidden": true
             }
           },
           "required": [
@@ -118,10 +130,23 @@
             {
               "id": "android",
               "title": "Android Chrome",
-              "description": "通过 USB 或无线调试连接已授权的设备，然后在手机上打开 Chrome。",
+              "description": "通过 USB 或无线调试连接已授权的设备，Mearl 会启动 Chrome。",
               "locales": {
                 "en": {
-                  "description": "Authorize the device over USB or wireless debugging, then open Chrome on the phone."
+                  "description": "Authorize the device over USB or wireless debugging. Mearl opens Chrome."
+                }
+              },
+              "values": {
+                "platform": "android"
+              }
+            },
+            {
+              "id": "android-webview",
+              "title": "Android App WebView",
+              "description": "接入已开放调试且正在运行的 Android App 网页。",
+              "locales": {
+                "en": {
+                  "description": "Connect to a running Android App WebView that enables debugging."
                 }
               },
               "values": {
@@ -131,14 +156,28 @@
             {
               "id": "ios",
               "title": "iOS Safari",
-              "description": "让 iPhone 信任这台电脑，开启 Safari 的 Web 检查器并打开页面。",
+              "description": "让 iPhone 信任这台电脑并开启 Web 检查器。如果没有可调试网页，请解锁手机并在 Safari 打开一个网页。",
               "locales": {
                 "en": {
-                  "description": "Trust this computer on the iPhone, enable Safari Web Inspector, and open a page."
+                  "description": "Trust this computer and enable Web Inspector. If no pages are available, unlock the iPhone and open a webpage in Safari."
                 }
               },
               "values": {
                 "platform": "ios"
+              }
+            },
+            {
+              "id": "ios-webview",
+              "title": "iOS App WebView",
+              "description": "在手机上打开 App 的目标网页，接入已开放的 Web Inspector 页面。",
+              "locales": {
+                "en": {
+                  "description": "Open the app's page on the iPhone, then connect to its inspectable WebView."
+                }
+              },
+              "values": {
+                "platform": "ios",
+                "attachExisting": true
               }
             }
           ]

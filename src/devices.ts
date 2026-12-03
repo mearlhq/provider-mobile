@@ -55,6 +55,14 @@ export function executable(platform: Platform): string {
     : process.env.MEARL_IOS_PYMOBILEDEVICE3?.trim() || 'pymobiledevice3';
 }
 
+export function iosToolEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith('PYMOBILEDEVICE3_') || name === 'PYMOBILEDEVICE3_USBMUX',
+    ),
+  );
+}
+
 export function parseAdbDevices(output: string): Phone[] {
   const lines = output.split(/\r?\n/);
   const header = lines.findIndex(line => line.trim() === 'List of devices attached');

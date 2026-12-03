@@ -6,9 +6,12 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { executable, runCommand, type Phone, type Platform } from './devices.js';
+import { executable, iosToolEnvironment, runCommand, type Phone, type Platform } from './devices.js';
 import type { ProviderActionContext } from '@mearl/provider';
 import { requestMobileHost } from './host-socket.js';
+import { startIosIdleSleepAssertion } from './ios-idle-sleep.js';
+import { openSafariBridge, type SafariBridge } from './safari-bridge.js';
+import { openAndroidWebViewBridge, readAndroidWebViewPages } from './android-webview-bridge.js';
 
 interface Tunnel {
   port: number;
@@ -17,6 +20,9 @@ interface Tunnel {
 
 export interface DebugLink extends Tunnel {
   endpoint: string;
+  upstreamEndpoint?: string;
+  safari?: SafariBridge;
+  webviewPages?: boolean;
 }
 
 export interface BrowserConnection {
@@ -32,7 +38,7 @@ const bridgeHelp =
 const androidHelp =
   'Open Chrome on the selected device and check its USB or wireless debugging connection.';
 
-async function stopChild(child: ChildProcess): Promise<void> {
+async function stopChild(child: ChildProcess, shutdown: () => void = () => child.kill('SIGTERM')): Promise<void> {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   let exited = false;
   const stopped = new Promise<void>(resolve =>
@@ -41,7 +47,7 @@ async function stopChild(child: ChildProcess): Promise<void> {
       resolve();
     }),
   );
-  child.kill('SIGTERM');
+  shutdown();
   await Promise.race([stopped, delay(2_500, undefined, { ref: false })]);
   if (!exited) {
     child.kill('SIGKILL');
@@ -49,9 +55,11 @@ async function stopChild(child: ChildProcess): Promise<void> {
   }
 }
 
-async function connectAndroid(phone: Phone): Promise<Tunnel> {
+async function connectAndroid(phone: Phone, webview?: string): Promise<Tunnel> {
   const adb = executable('android');
-  const socket = 'localabstract:chrome_devtools_remote';
+  if (webview !== undefined && !/^webview_devtools_remote_\d+$/.test(webview))
+    throw new Error('Invalid Android WebView debugging socket.');
+  const socket = `localabstract:${webview ?? 'chrome_devtools_remote'}`;
   const result = await runCommand(adb, ['-s', phone.id, 'forward', 'tcp:0', socket]);
   const port = Number(result.trim());
   if (!Number.isInteger(port) || port < 1 || port > 65_535)
@@ -72,11 +80,7 @@ async function connectAndroid(phone: Phone): Promise<Tunnel> {
 
 async function connectIos(phone: Phone, signal: AbortSignal): Promise<Tunnel> {
   // The bridge CLI can select a different device through its environment defaults.
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !name.startsWith('PYMOBILEDEVICE3_') || name === 'PYMOBILEDEVICE3_USBMUX',
-    ),
-  );
+  const env = iosToolEnvironment();
   const child = spawn(
     executable('ios'),
     [
@@ -181,25 +185,61 @@ export async function readDebugEndpoint(port: number): Promise<string | undefine
 }
 
 export async function probeLink(link: DebugLink): Promise<boolean> {
-  return (await readDebugEndpoint(link.port)) === link.endpoint;
+  if (link.webviewPages) return readAndroidWebViewPages(link.port).then(() => true, () => false);
+  return (await readDebugEndpoint(link.port)) === (link.upstreamEndpoint ?? link.endpoint);
 }
 
 export async function openDebugLink(
   platform: Platform,
   phone: Phone,
   signal: AbortSignal,
+  webview?: string,
 ): Promise<DebugLink> {
   signal.throwIfAborted();
-  const link = await (platform === 'android' ? connectAndroid(phone) : connectIos(phone, signal));
+  const link = await (platform === 'android' ? connectAndroid(phone, webview) : connectIos(phone, signal));
   try {
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
       signal.throwIfAborted();
       const endpoint = await readDebugEndpoint(link.port);
-      if (endpoint) return { ...link, endpoint };
+      if (!endpoint && webview && platform === 'android') {
+        const bridge = await openAndroidWebViewBridge(link.port).catch(() => undefined);
+        if (bridge) {
+          return {
+            ...link, endpoint: bridge.endpoint, webviewPages: true,
+            async dispose() { await Promise.all([bridge.dispose(), link.dispose()]); },
+          };
+        }
+      }
+      if (endpoint) {
+        if (platform === 'android') return { ...link, endpoint };
+        const safari = await openSafariBridge(endpoint, link.port);
+        if (signal.aborted) {
+          await safari.dispose();
+          signal.throwIfAborted();
+        }
+        const assertionLifetime = new AbortController();
+        const idleSleepAssertion = startIosIdleSleepAssertion(
+          phone, AbortSignal.any([signal, assertionLifetime.signal]),
+        ).catch(() => undefined);
+        return {
+          ...link,
+          endpoint: safari.endpoint,
+          upstreamEndpoint: endpoint,
+          safari,
+          async dispose() {
+            assertionLifetime.abort();
+            await Promise.all([
+              link.dispose(),
+              safari.dispose(),
+              idleSleepAssertion.then(worker => worker && stopChild(worker, () => worker.stdin.end())),
+            ]);
+          },
+        };
+      }
       await delay(200, undefined, { signal });
     }
-    throw new Error(platform === 'android' ? androidHelp : bridgeHelp);
+    throw new Error(webview ? 'Android WebView is no longer available. Reopen the page in its app.' : platform === 'android' ? androidHelp : bridgeHelp);
   } catch (error) {
     await link.dispose().catch(() => {});
     throw error;
