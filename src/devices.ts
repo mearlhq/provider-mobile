@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 
 export type Platform = 'android' | 'ios';
@@ -21,11 +23,11 @@ export interface Discovery {
   problem?: { code: 'TOOL_MISSING' | 'DISCOVERY_FAILED'; message: Message };
 }
 
-export type RunCommand = (file: string, args: string[]) => Promise<string>;
+export type RunCommand = (file: string, args: string[], env?: NodeJS.ProcessEnv) => Promise<string>;
 
 const exec = promisify(execFile);
-export const runCommand: RunCommand = async (file, args) =>
-  (await exec(file, args, { timeout: 5_000, maxBuffer: 512 * 1024, windowsHide: true })).stdout;
+export const runCommand: RunCommand = async (file, args, env) =>
+  (await exec(file, args, { timeout: 5_000, maxBuffer: 512 * 1024, windowsHide: true, env })).stdout;
 
 export const phoneHelp: Record<Platform, Message> = {
   android: {
@@ -56,11 +58,16 @@ export function executable(platform: Platform): string {
 }
 
 export function iosToolEnvironment(): NodeJS.ProcessEnv {
-  return Object.fromEntries(
+  const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([name]) => !name.startsWith('PYMOBILEDEVICE3_') || name === 'PYMOBILEDEVICE3_USBMUX',
     ),
   );
+  if (process.platform !== 'win32') {
+    // GUI-launched providers may lack the default pipx and uv executable directory.
+    env.PATH = [env.PATH ?? '/usr/bin:/bin', join(homedir(), '.local', 'bin')].filter(Boolean).join(delimiter);
+  }
+  return env;
 }
 
 export function parseAdbDevices(output: string): Phone[] {
@@ -110,9 +117,10 @@ export async function discoverPhones(
     if (platform === 'android')
       return { platform, devices: parseAdbDevices(await run(tool, ['devices', '-l'])) };
 
+    const env = iosToolEnvironment();
     const [usb, wifi] = await Promise.all(
       (['usb', 'network'] as const).map(async connection =>
-        iosIds(await run(tool, ['usbmux', 'list', `--${connection}`, '--simple'])),
+        iosIds(await run(tool, ['usbmux', 'list', `--${connection}`, '--simple'], env)),
       ),
     );
     const devices: Phone[] = [...new Set([...usb, ...wifi])].map(id => ({

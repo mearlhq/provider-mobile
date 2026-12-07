@@ -1,13 +1,13 @@
 import { constants } from 'node:fs';
 import { access, open, realpath } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
-import { executable } from './devices.js';
+import { executable, iosToolEnvironment } from './devices.js';
 
 async function executablePath(command: string): Promise<string | undefined> {
   const extensions = process.platform === 'win32' ? ['', '.exe'] : [''];
   const roots = isAbsolute(command) || command.includes('/') || command.includes('\\')
     ? [resolve(command)]
-    : (process.env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => join(dir, command));
+    : (iosToolEnvironment().PATH ?? process.env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => join(dir, command));
   for (const root of roots) {
     for (const extension of extensions) {
       const file = root + extension;

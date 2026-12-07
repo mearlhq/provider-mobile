@@ -56,7 +56,8 @@
         },
         "documentationUrl": "https://github.com/mearlhq/provider-mobile#readme",
         "help": [
-          "列出 Android 设备：mearl browser_list --local --payload '{\"provider\":\"mobile\",\"launchForm\":{\"variant\":\"android\",\"values\":{}}}'。查询 iPhone 时将 variant 设为 ios。",
+          "列出 iPhone：mearl browser_list --local --payload '{\"provider\":\"mobile\",\"launchForm\":{\"variant\":\"ios\",\"values\":{}}}'。",
+          "列出 Android 设备时将 variant 设为 android。",
           "从 discovery.launchForm.inputSchema.properties.deviceId.options 选择未禁用的设备，把 value 作为 providerOptions.deviceId。仅有一台可用设备时可省略 deviceId。",
           "Android App WebView 使用 android-webview 启动表单。选择设备后，把 webview.options 中的 value 作为 providerOptions.webview；App 必须开启 WebView 调试。",
           "使用 browser_manage launch 启动手机浏览器。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。",

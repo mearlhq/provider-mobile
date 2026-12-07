@@ -19,7 +19,7 @@ npx @mearl/setup provider install @mearl/provider-mobile
 - **Android Chrome**：安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)。用 USB 连接时，在手机上允许 USB 调试。Android 11 及以上可在同一 Wi-Fi 下开启「无线调试」，按手机显示的地址运行 `adb pair <地址:配对端口>`。若 ADB 未自动连接，使用无线调试首页显示的连接端口运行 `adb connect <地址:连接端口>`。
 - **iOS Safari**：按 [pymobiledevice3 安装说明](https://doronz88.github.io/pymobiledevice3/latest/installation/) 安装 `pymobiledevice3`，使用支持 `webinspector cdp` 的版本。通过 USB 信任电脑，开启「设置 → App → Safari → 高级 → Web 检查器」，并保持手机解锁。使用 Wi-Fi 时，先用 USB [启用网络连接](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/#web-inspector)，再通过 Mearl 设备列表检查连接方式。
 
-如果 GUI 启动的 Mearl 找不到工具，可在宿主环境里用 `MEARL_ANDROID_ADB` 或 `MEARL_IOS_PYMOBILEDEVICE3` 指定可执行文件的绝对路径。如果使用自定义 iOS 工具启动脚本，可用 `MEARL_IOS_PYTHON` 指向安装了 `pymobiledevice3` 的 Python。
+在 macOS 和 Linux 上，Provider 也会在 `~/.local/bin` 查找 iOS 工具。使用其他安装位置时，可在宿主环境中用 `MEARL_ANDROID_ADB` 或 `MEARL_IOS_PYMOBILEDEVICE3` 指定可执行文件的绝对路径。如果使用自定义 iOS 工具启动脚本，可用 `MEARL_IOS_PYTHON` 指向安装了 `pymobiledevice3` 的 Python。
 
 ## 浏览器管理器
 

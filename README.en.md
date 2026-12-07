@@ -19,7 +19,7 @@ Install the tools for your platform:
 - **Android Chrome**: Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools). For USB, accept the debugging prompt on the phone. On Android 11 or later, use wireless debugging on the same Wi-Fi network and run `adb pair <address:pairing-port>` with the address shown on the phone. If ADB does not automatically connect, run `adb connect <address:connection-port>` with the port on the main Wireless debugging screen.
 - **iOS Safari**: Follow the [pymobiledevice3 installation guide](https://doronz88.github.io/pymobiledevice3/latest/installation/) and use a version with `webinspector cdp`. Trust the computer over USB, enable Web Inspector in Settings → Apps → Safari → Advanced, and keep the phone unlocked. For Wi-Fi, [enable network connections](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/#web-inspector) while connected over USB, then check the connection type in Mearl’s device list.
 
-If Mearl started from the GUI cannot find a tool, set `MEARL_ANDROID_ADB` or `MEARL_IOS_PYMOBILEDEVICE3` to its absolute executable path in the host environment. For a custom iOS launcher, set `MEARL_IOS_PYTHON` to a Python interpreter with `pymobiledevice3` installed.
+On macOS and Linux, the Provider also searches `~/.local/bin` for iOS tools. For other install locations, set `MEARL_ANDROID_ADB` or `MEARL_IOS_PYMOBILEDEVICE3` to the executable's absolute path in the host environment. For a custom iOS launcher, set `MEARL_IOS_PYTHON` to a Python interpreter with `pymobiledevice3` installed.
 
 ## Browser Manager
 

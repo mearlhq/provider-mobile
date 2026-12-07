@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { discoverPhones, parseAdbDevices } from '../devices.js';
 
@@ -41,6 +44,28 @@ describe('phone discovery', () => {
       ['usbmux', 'list', '--usb', '--simple'],
       ['usbmux', 'list', '--network', '--simple'],
     ]);
+  });
+
+  it.skipIf(process.platform === 'win32')('finds iOS tools installed outside the Provider PATH', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'mearl-mobile-home-'));
+    try {
+      const bin = join(home, '.local', 'bin');
+      await mkdir(bin, { recursive: true });
+      await writeFile(
+        join(bin, 'pymobiledevice3'),
+        '#!/bin/sh\ncase "$3" in --usb) echo \'["abcd-01"]\';; *) echo \'[]\';; esac\n',
+        { mode: 0o700 },
+      );
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('PATH', '/usr/bin:/bin');
+      vi.stubEnv('MEARL_IOS_PYMOBILEDEVICE3', undefined);
+      await expect(discoverPhones('ios')).resolves.toMatchObject({
+        devices: [{ id: 'abcd-01', connection: 'usb' }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it('separates an empty device list from a missing tool or malformed output', async () => {
