@@ -30,8 +30,8 @@ Open **Browser Manager → New → Mobile browser** and choose Android Chrome, i
 Run `mearl mobile --help` for Provider help. Agents use `browser_list` to discover the same device choices shown in the GUI, then use the standard `browser_manage launch` action to open the browser and get a `browserId`. The Provider runs the device tools. The workflow runs without a browser extension.
 
 ```sh
-mearl browser_list --local --payload '{"provider":"mobile","launchForm":{"variant":"android","values":{}}}'
-mearl browser_manage --local --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"android","deviceId":"<deviceId>"}}'
+mearl browser_list --local --payload '{"provider":"mobile","launchForm":{"variant":"ios","values":{}}}'
+mearl browser_manage --local --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","deviceId":"<deviceId>"}}'
 mearl tab_list --browser '<browserId>'
 mearl page_navigate --browser '<browserId>' --payload '{"tabId":12345,"url":"https://example.com/"}'
 mearl page_navigate --browser '<browserId>' --payload '{"tabId":12345,"history":"back"}'
@@ -39,7 +39,7 @@ mearl page_snapshot --browser '<browserId>' --payload '{"tabId":12345,"mode":"in
 mearl browser_manage --browser '<browserId>' --payload '{"operation":"detach"}'
 ```
 
-Select an enabled option in `discovery.launchForm.inputSchema.properties.deviceId.options` and pass its `value` as `deviceId`. For iPhone set both `variant` and `platform` to `ios`. Omit `deviceId` if exactly one device on the selected platform is ready. Update existing attachment scripts to use `launch` in place of `attach`. Use the `tabId` returned by `tab_list` for page actions and run `mearl get_capabilities --browser '<browserId>'` to inspect the target's capabilities.
+Select an enabled option in `discovery.launchForm.inputSchema.properties.deviceId.options` and pass its `value` as `deviceId`. When the discovery result includes `discovery.openOperation`, pass it as the `browser_manage` operation. For Android set both `variant` and `platform` to `android`. Omit `deviceId` if exactly one device on the selected platform is ready. Use the `tabId` returned by `tab_list` for page actions and run `mearl get_capabilities --browser '<browserId>'` to inspect the target's capabilities.
 
 For an Android App WebView, query the `android-webview` launch form and pass the selected `deviceId` in `launchForm.values`. Select a target from `inputSchema.properties.webview.options`, then pass `platform: "android"`, `deviceId`, and `webview` in `providerOptions`. The app must enable WebView debugging. `tab_list` reports the app identity when available.
 

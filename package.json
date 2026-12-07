@@ -59,9 +59,10 @@
           "列出 iPhone：mearl browser_list --local --payload '{\"provider\":\"mobile\",\"launchForm\":{\"variant\":\"ios\",\"values\":{}}}'。",
           "列出 Android 设备时将 variant 设为 android。",
           "从 discovery.launchForm.inputSchema.properties.deviceId.options 选择未禁用的设备，把 value 作为 providerOptions.deviceId。仅有一台可用设备时可省略 deviceId。",
+          "接入 iPhone：mearl browser_manage --local --payload '{\"operation\":\"launch\",\"provider\":\"mobile\",\"providerOptions\":{\"platform\":\"ios\",\"deviceId\":\"<deviceId>\"}}'。",
           "Android App WebView 使用 android-webview 启动表单。选择设备后，把 webview.options 中的 value 作为 providerOptions.webview；App 必须开启 WebView 调试。",
           "使用 browser_manage launch 启动手机浏览器。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。",
-          "使用返回的 browserId 调用 tab_list。如果 Safari 没有可调试网页，请解锁 iPhone，在 Safari 打开一个网页后再查询。",
+          "用返回的 browserId 运行 mearl tab_list --browser '<browserId>'。如果 Safari 没有可调试网页，请解锁 iPhone，在 Safari 打开一个网页后再查询。",
           "调试结束使用 browser_manage detach 断开，保留手机浏览器和标签页。"
         ],
         "inputSchema": {

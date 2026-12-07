@@ -30,8 +30,8 @@ npx @mearl/setup provider install @mearl/provider-mobile
 `mearl mobile --help` 显示 Provider 帮助。Agent 通过 `browser_list` 查询和 GUI 共用的设备列表，再用标准的 `browser_manage launch` 启动浏览器并取得 `browserId`。Provider 负责调用底层工具，整个流程可以在没有浏览器扩展的情况下运行。
 
 ```sh
-mearl browser_list --local --payload '{"provider":"mobile","launchForm":{"variant":"android","values":{}}}'
-mearl browser_manage --local --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"android","deviceId":"<deviceId>"}}'
+mearl browser_list --local --payload '{"provider":"mobile","launchForm":{"variant":"ios","values":{}}}'
+mearl browser_manage --local --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","deviceId":"<deviceId>"}}'
 mearl tab_list --browser '<browserId>'
 mearl page_navigate --browser '<browserId>' --payload '{"tabId":12345,"url":"https://example.com/"}'
 mearl page_navigate --browser '<browserId>' --payload '{"tabId":12345,"history":"back"}'
@@ -39,7 +39,7 @@ mearl page_snapshot --browser '<browserId>' --payload '{"tabId":12345,"mode":"in
 mearl browser_manage --browser '<browserId>' --payload '{"operation":"detach"}'
 ```
 
-从 `discovery.launchForm.inputSchema.properties.deviceId.options` 选择未禁用的设备，把 `value` 作为 `deviceId`。iPhone 的 `variant` 和 `platform` 都填 `ios`。当所选平台恰好有一台可接入设备时，可以省略 `deviceId`。已有接入脚本请把启动操作从 `attach` 改为 `launch`。使用 `tab_list` 返回的 `tabId` 操作页面，用 `mearl get_capabilities --browser '<browserId>'` 查看可用能力。
+从 `discovery.launchForm.inputSchema.properties.deviceId.options` 选择未禁用的设备，把 `value` 作为 `deviceId`。发现结果包含 `discovery.openOperation` 时，把它作为 `browser_manage` 的 `operation`。Android 设备的 `variant` 和 `platform` 都填 `android`。当所选平台恰好有一台可接入设备时，可以省略 `deviceId`。使用 `tab_list` 返回的 `tabId` 操作页面，用 `mearl get_capabilities --browser '<browserId>'` 查看可用能力。
 
 接入 Android App WebView 时，查询 `android-webview` 启动表单，并在 `launchForm.values` 中填入选定的 `deviceId`。从 `inputSchema.properties.webview.options` 取得网页端点，再在 `providerOptions` 中传入 `platform: "android"`、`deviceId` 和 `webview`。App 必须开启 WebView 调试。`tab_list` 会显示找到的 App 归属。
 
