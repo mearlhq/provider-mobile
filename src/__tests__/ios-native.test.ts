@@ -1,0 +1,223 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { AxNode, AxScreen } from '../ios/accessibility.js';
+import { IosDevice } from '../ios/device.js';
+import { Lockdown } from '../ios/usb.js';
+import { IosNative } from '../ios-native.js';
+
+vi.mock('../ios/usb.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../ios/usb.js')>(),
+  listUsbDevices: async () => [{ id: '0000-1234', number: 1 }],
+}));
+
+const phone = { id: '0000-1234', name: 'iPhone', connection: 'usb', status: 'ready' } as const;
+const appId = 'org.mearl.fixture';
+const app: AxNode = { id: '914:0', pid: 914, label: 'Fixture', role: 'application', disabled: false };
+const button: AxNode = { id: '914:1', parent: app.id, pid: 914, label: 'Show options', role: 'button',
+  rect: { x: 2, y: 2, width: 30, height: 40 }, disabled: false };
+
+function fixture() {
+  const screen: AxScreen = { width: 402, height: 874, apps: [app], nodes: [app, button] };
+  const snapshot = vi.fn(async () => screen);
+  const launch = vi.fn(async () => app.pid);
+  const terminate = vi.fn(async () => {});
+  const appProcesses = vi.fn<() => Promise<{ pid: number }[]>>().mockResolvedValue([]);
+  const gesture = vi.fn(async () => {});
+  const closeMedia = vi.fn(async () => {});
+  const commandV = vi.fn(async () => {});
+  const closeKeyboard = vi.fn(async () => {});
+  const keyboard = vi.fn(async () => ({ commandV, close: closeKeyboard }));
+  const touch = vi.fn(async () => ({ gesture, keyboard, close: closeMedia }));
+  const paste = vi.fn(async (_text: string, _signal: AbortSignal, send: () => Promise<void>) => send());
+  const screenshot = vi.fn(async () => {
+    const png = Buffer.alloc(24);
+    Buffer.from('89504e470d0a1a0a', 'hex').copy(png);
+    png.writeUInt32BE(1206, 16);
+    png.writeUInt32BE(2622, 20);
+    return png;
+  });
+  const close = vi.fn();
+  const locked = vi.fn(async () => false);
+  vi.spyOn(IosDevice, 'open').mockResolvedValue({ ax: { snapshot, close: vi.fn() }, apps: { launch, terminate, screenshot },
+    appProcesses, touch, paste, close, locked, canScreenshot: true, canType: true } as unknown as IosDevice);
+  return { screen, snapshot, launch, terminate, appProcesses, gesture, closeMedia, locked, commandV, closeKeyboard };
+}
+
+const signal = () => new AbortController().signal;
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+it('reveals the Developer Mode switch before asking for a manual enable', async () => {
+  const revealDeveloperMode = vi.fn(async () => true);
+  const close = vi.fn();
+  vi.spyOn(Lockdown, 'open').mockResolvedValue({
+    value: async (key: string) => key === 'ProductVersion' ? '27.3' : false,
+    revealDeveloperMode, close,
+  } as unknown as Lockdown);
+  await expect(IosNative.open(phone, undefined, true, signal())).rejects.toThrow('switch was revealed');
+  expect(revealDeveloperMode).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('clicks a fresh snapshot ref and quits only the original App process', async () => {
+  const { appProcesses, gesture, terminate, closeMedia } = fixture();
+  const target = await IosNative.open(phone, appId, false, signal());
+  try {
+    expect(target.owned).toBe(true);
+    const { snapshot } = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    const selector = snapshot.match(/(@e\d+) \[button "Show options"\]/)?.[1];
+    expect(selector).toBeDefined();
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector } }))
+      .resolves.toEqual({ clicked: true });
+    expect(gesture).toHaveBeenCalledExactlyOnceWith({ x: 17, y: 22 }, { x: 17, y: 22 }, expect.anything(), 55, expect.any(AbortSignal));
+    expect(closeMedia).toHaveBeenCalledOnce();
+    appProcesses.mockResolvedValue([{ pid: 915 }]);
+    await expect(target.close()).rejects.toThrow('App process changed');
+    expect(terminate).not.toHaveBeenCalled();
+    appProcesses.mockResolvedValue([{ pid: 914 }]);
+    await target.close();
+    expect(terminate).toHaveBeenCalledExactlyOnceWith(914, expect.any(AbortSignal));
+  } finally { await target.dispose(); }
+});
+
+it('refuses to tap a moved node after setting up the input session', async () => {
+  const { snapshot, screen, gesture, closeMedia } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    const result = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    const selector = result.snapshot.match(/(@e\d+) \[button "Show options"\]/)?.[1];
+    snapshot.mockResolvedValue({ ...screen, nodes: [app, { ...button, rect: { ...button.rect!, x: 3 } }] });
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector } }))
+      .rejects.toMatchObject({ pageActionFailureStage: 'precondition' });
+    expect(gesture).not.toHaveBeenCalled();
+    expect(closeMedia).toHaveBeenCalledOnce();
+  } finally { await target.dispose(); }
+});
+
+it('reports an uncertain touch once and invalidates its ref', async () => {
+  const { gesture } = fixture();
+  gesture.mockRejectedValueOnce(new Error('The input connection closed.'));
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    const result = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    const selector = result.snapshot.match(/(@e\d+) \[button "Show options"\]/)?.[1];
+    const click = () => target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector } });
+    await expect(click()).rejects.toMatchObject({ pageActionFailureStage: 'dispatch-uncertain' });
+    await expect(click()).rejects.toThrow('current @eN');
+    expect(gesture).toHaveBeenCalledOnce();
+  } finally { await target.dispose(); }
+});
+
+it('scrolls downward with an upward touch drag in screen mode', async () => {
+  const { screen, gesture } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_scroll', data: { tabId: 1, direction: 'down' } }))
+      .resolves.toEqual({ scrolled: true, direction: 'down' });
+    expect(gesture).toHaveBeenCalledExactlyOnceWith({ x: 201, y: screen.height * 0.75 }, { x: 201, y: screen.height * 0.29 },
+      screen, 420, expect.any(AbortSignal));
+  } finally { await target.dispose(); }
+});
+
+it('attaches the device screen without launching an App', async () => {
+  const { launch } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    expect(target.owned).toBe(false);
+    await expect(target.invoke({ browserId: 'ios-native', action: 'tab_list', data: {} })).resolves.toMatchObject({
+      tabs: [{ tabId: 1, kind: 'screen' }],
+    });
+    expect(launch).not.toHaveBeenCalled();
+  } finally { await target.dispose(); }
+});
+
+it('opens a requested App without making the screen target own its process', async () => {
+  const { launch } = fixture();
+  const target = await IosNative.open(phone, appId, false, signal(), undefined, 'screen');
+  try {
+    expect(target.appId).toBeUndefined();
+    expect(target.owned).toBe(false);
+    expect(launch).toHaveBeenCalledExactlyOnceWith(appId, expect.any(AbortSignal));
+  } finally { await target.dispose(); }
+});
+
+it('maps screenshot-pixel drags to the current accessibility viewport', async () => {
+  const { gesture, screen } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_screenshot', data: { tabId: 1 } }))
+      .resolves.toMatchObject({ meta: { width: 1206, height: 2622, format: 'png' } });
+    const data = { tabId: 1, from: { x: 1140, y: 1800 }, to: { x: 660, y: 2100 }, durationMs: 120 };
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_drag', data })).resolves.toEqual({ dragged: true });
+    expect(gesture).toHaveBeenCalledExactlyOnceWith({ x: 380, y: 600 }, { x: 220, y: 700 }, screen, 120, expect.any(AbortSignal));
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_drag', data }))
+      .rejects.toMatchObject({ pageActionFailureStage: 'precondition' });
+  } finally { await target.dispose(); }
+});
+
+const text = '雾蓝测';
+const field: AxNode = { ...button, id: '914:2', label: 'Search', role: 'searchbox', focused: true, value: '' };
+const type = (target: IosNative) => target.invoke({ browserId: 'ios-native', action: 'page_type',
+  data: { tabId: 1, selector: ':focus', text } });
+
+it('confirms Unicode text after a focused editable view is recreated', async () => {
+  const { screen, snapshot, commandV, closeKeyboard, closeMedia } = fixture();
+  snapshot.mockResolvedValue({ ...screen, nodes: [app, field] });
+  commandV.mockImplementationOnce(async () => {
+    snapshot.mockResolvedValue({ ...screen, nodes: [app, { ...field, id: '914:3', value: text }] });
+  });
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    await expect(type(target)).resolves.toEqual({ typed: true, textLength: 3 });
+    expect(commandV).toHaveBeenCalledOnce();
+    expect(closeKeyboard).toHaveBeenCalledBefore(closeMedia);
+  } finally { await target.dispose(); }
+});
+
+it('does not dispatch a paste after the active field loses focus', async () => {
+  const { screen, snapshot, commandV, closeKeyboard, closeMedia } = fixture();
+  snapshot.mockResolvedValueOnce({ ...screen, nodes: [app, field] });
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    await expect(type(target)).rejects.toThrow('focused iPhone input changed');
+    expect(commandV).not.toHaveBeenCalled();
+    expect(closeKeyboard).toHaveBeenCalledBefore(closeMedia);
+  } finally { await target.dispose(); }
+});
+
+it('reports uncertain dispatch when accessibility does not confirm new text', async () => {
+  const { screen, snapshot, commandV, closeKeyboard } = fixture();
+  snapshot.mockResolvedValue({ ...screen, nodes: [app, { ...field, value: text }] });
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    await expect(type(target)).rejects.toMatchObject({ pageActionFailureStage: 'dispatch-uncertain' });
+    expect(commandV).toHaveBeenCalledOnce();
+    expect(closeKeyboard).toHaveBeenCalledOnce();
+  } finally { await target.dispose(); }
+});
+
+it('reports a locked iPhone before sending a gesture and rejects the old reference', async () => {
+  const { snapshot, locked, gesture } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    const result = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    const selector = result.snapshot.match(/(@e\d+) \[button "Show options"\]/)?.[1];
+    const click = () => target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector } });
+    snapshot.mockRejectedValueOnce(new Error('Accessibility service unavailable'));
+    locked.mockResolvedValueOnce(true);
+    await expect(click()).rejects.toThrow('The iPhone is locked');
+    await expect(click()).rejects.toThrow('current @eN');
+    expect(gesture).not.toHaveBeenCalled();
+  } finally { await target.dispose(); }
+});
+
+it('does not terminate an owned App while another App is in the foreground', async () => {
+  const { appProcesses, snapshot, screen, terminate } = fixture();
+  const target = await IosNative.open(phone, appId, false, signal());
+  try {
+    appProcesses.mockResolvedValue([{ pid: 914 }]);
+    const foreground = { ...app, id: '915:0', pid: 915 };
+    snapshot.mockResolvedValue({ ...screen, apps: [foreground, app], nodes: [foreground, app] });
+    await expect(target.close()).rejects.toThrow('to the foreground');
+    expect(terminate).not.toHaveBeenCalled();
+  } finally { await target.dispose(); }
+});

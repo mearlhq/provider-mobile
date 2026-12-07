@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MobileProvider } from '../provider.js';
 import type { AndroidWebView } from '../android-webviews.js';
 import type { Phone, Platform } from '../devices.js';
+import { IosNative } from '../ios-native.js';
 
 const { publish } = vi.hoisted(() => ({ publish: vi.fn() }));
 vi.mock('@mearl/provider', async importOriginal => {
@@ -25,17 +26,19 @@ function fixture(devices: Phone[] = [wifi], views: AndroidWebView[] = []) {
   const invoke = vi.fn(async () => ({ tabs: [{ tabId: 12 }] }));
   const stopHost = vi.fn(async () => {});
   const stopLink = vi.fn(async () => {});
-  const launchBrowser = vi.fn(async () => {});
-  const openLink = vi.fn(async () => ({
+  const launchBrowser = vi.fn(async (_platform: Platform, _phone: Phone, _signal: AbortSignal) => {});
+  const openLink = vi.fn(async (platform: Platform, phone: Phone) => ({
     port: 52111,
     endpoint: 'ws://127.0.0.1:52111/devtools/browser/example',
     dispose: stopLink,
+    launchSafari: platform === 'ios' ? (signal: AbortSignal) => launchBrowser(platform, phone, signal) : undefined,
   }));
   const isAlive = vi.fn(() => true);
   const openConnection = vi.fn(async () => ({ invoke, isAlive, dispose: stopHost }));
   const probe = vi.fn(async () => true);
   const provider = new MobileProvider({
     discover: async (platform: Platform) => ({ platform, devices }),
+    discoverNative: async () => ({ platform: 'ios', devices }),
     discoverWebViews: vi.fn(async () => views),
     launchBrowser,
     openLink,
@@ -58,10 +61,56 @@ function fixture(devices: Phone[] = [wifi], views: AndroidWebView[] = []) {
 
 afterEach(() => {
   publish.mockClear();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 describe('mobile Provider runtime', () => {
+  it('routes native iOS instances through the existing action and close contracts', async () => {
+    const { runtime, openLink, launchBrowser } = fixture([usb]);
+    const invoke = vi.fn(async () => ({ clicked: true }));
+    const close = vi.fn(async () => {});
+    const dispose = vi.fn(async () => {});
+    const native = vi.spyOn(IosNative, 'open').mockResolvedValue({
+      title: 'Native test app', owned: true, actions: ['page_click', 'page_screenshot', 'tab_list', 'run_actions'], invoke, close, dispose,
+    } as unknown as IosNative);
+    const form = await runtime.getLaunchForm({ variant: 'ios-native', values: {} });
+    expect(form).toMatchObject({ variant: 'ios-native', values: { platform: 'ios', nativeApp: true } });
+    expect(form.inputSchema.properties).toHaveProperty('appId');
+    const browser = await runtime.launch({ platform: 'ios', nativeApp: true, appId: 'example.test.app' });
+    const act = (action: 'run_actions' | 'page_eval', data: Record<string, any>) => runtime.invokeAction({ browserId: browser.browserId, action, data });
+    expect(browser).toMatchObject({ status: 'connected', ownership: 'owned', operations: ['close', 'detach'] });
+    expect(native).toHaveBeenCalledWith(usb, 'example.test.app', false, expect.any(AbortSignal), undefined, 'app');
+    expect(openLink).not.toHaveBeenCalled();
+    expect(launchBrowser).not.toHaveBeenCalled();
+    const batch = await act('run_actions', { tabId: 1, actions: [
+      { action: 'page_click', data: { selector: '@e1' } },
+      { action: 'page_eval', data: { expression: '1' } },
+      { action: 'page_click', data: { selector: '@e2' } },
+    ] });
+    expect(batch).toMatchObject({ completedSteps: 1, failedStep: 1, error: expect.stringContaining('page_eval') });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'page_click', data: { tabId: 1, selector: '@e1' } }));
+    await expect(act('page_eval', { tabId: 1, expression: '1' })).rejects.toThrow('page_eval');
+    await expect(runtime.close({ browserId: browser.browserId })).resolves.toEqual({ closed: true });
+    expect(close).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenLastCalledWith([]);
+  });
+
+  it('keeps an attached iOS screen running on detach', async () => {
+    const { runtime } = fixture([usb]);
+    const dispose = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    vi.spyOn(IosNative, 'open').mockResolvedValue({
+      title: 'iPhone screen', owned: false, actions: ['page_screenshot', 'tab_list'], close, dispose,
+    } as unknown as IosNative);
+    const browser = await runtime.launch({ platform: 'ios', nativeApp: true });
+    expect(browser).toMatchObject({ ownership: 'attached', operations: ['detach'] });
+    await expect(runtime.detach({ browserId: browser.browserId })).resolves.toEqual({ detached: true });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it('attaches to existing iOS App WebViews without foregrounding Safari', async () => {
     const { runtime, launchBrowser, openLink } = fixture([usb]);
     const form = await runtime.getLaunchForm({ variant: 'ios-webview', values: {} });
@@ -79,9 +128,9 @@ describe('mobile Provider runtime', () => {
     let unblock!: () => void;
     const waiting = new Promise<void>(resolve => { unblock = resolve; });
     const link = openLink.getMockImplementation()!;
-    openLink.mockImplementationOnce(async () => {
+    openLink.mockImplementationOnce(async (...args) => {
       await waiting;
-      return link();
+      return link(...args);
     });
     const app = runtime.launch({ platform: 'ios', attachExisting: true });
     await vi.waitFor(() => expect(openLink).toHaveBeenCalledTimes(1));
@@ -194,10 +243,12 @@ describe('mobile Provider runtime', () => {
   });
 
   it('allows a fresh launch after the device rejects the first launch', async () => {
-    const { runtime, launchBrowser, openLink } = fixture([usb]);
+    const { runtime, launchBrowser, openLink, stopLink, openConnection } = fixture([usb]);
     launchBrowser.mockRejectedValueOnce(new Error('Unlock the iPhone'));
     await expect(runtime.launch({ platform: 'ios' })).rejects.toThrow('Unlock the iPhone');
-    expect(openLink).not.toHaveBeenCalled();
+    expect(openLink).toHaveBeenCalledOnce();
+    expect(stopLink).toHaveBeenCalledOnce();
+    expect(openConnection).not.toHaveBeenCalled();
     expect(await runtime.listBrowsers()).toEqual([]);
     await expect(runtime.launch({ platform: 'ios' })).resolves.toMatchObject({ status: 'connected' });
     expect(launchBrowser).toHaveBeenLastCalledWith('ios', usb, expect.any(AbortSignal));

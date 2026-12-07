@@ -17,9 +17,9 @@ npx @mearl/setup provider install @mearl/provider-mobile
 两种平台只需要安装各自的工具：
 
 - **Android Chrome**：安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)。用 USB 连接时，在手机上允许 USB 调试。Android 11 及以上可在同一 Wi-Fi 下开启「无线调试」，按手机显示的地址运行 `adb pair <地址:配对端口>`。若 ADB 未自动连接，使用无线调试首页显示的连接端口运行 `adb connect <地址:连接端口>`。
-- **iOS Safari**：按 [pymobiledevice3 安装说明](https://doronz88.github.io/pymobiledevice3/latest/installation/) 安装 `pymobiledevice3`，使用支持 `webinspector cdp` 的版本。通过 USB 信任电脑，开启「设置 → App → Safari → 高级 → Web 检查器」，并保持手机解锁。使用 Wi-Fi 时，先用 USB [启用网络连接](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/#web-inspector)，再通过 Mearl 设备列表检查连接方式。
+- **iOS Safari / App WebView**：USB 连接时，在 iPhone 上信任电脑，开启「设置 → App → Safari → 高级 → Web 检查器」，并保持手机解锁。App WebView 需要由 App 开放检查。macOS 使用系统的 usbmuxd，Linux 需要已运行的 usbmuxd。Wi-Fi 需要先用 USB [启用网络连接](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/#web-inspector)，并由本机 usbmuxd 报告该设备。
 
-在 macOS 和 Linux 上，Provider 也会在 `~/.local/bin` 查找 iOS 工具。使用其他安装位置时，可在宿主环境中用 `MEARL_ANDROID_ADB` 或 `MEARL_IOS_PYMOBILEDEVICE3` 指定可执行文件的绝对路径。如果使用自定义 iOS 工具启动脚本，可用 `MEARL_IOS_PYTHON` 指向安装了 `pymobiledevice3` 的 Python。
+Android 工具安装在其他位置时，用 `MEARL_ANDROID_ADB` 指定可执行文件的绝对路径。
 
 ## 浏览器管理器
 
@@ -79,6 +79,23 @@ Safari 页面和 App 开放的 WebView 可通过 Web Inspector 接入。`tab_ope
 
 标签页录制在两端均未接入，Safari 也没有接入系统下载回传和时区覆盖。通过 `get_capabilities` 查询当前连接公开的 action。
 
+### iOS 原生界面
+
+在 macOS 上用 USB 接入已信任本机的 iOS 27 或更新版本设备。原生控制需要开发者模式和兼容的开发者镜像。开关关闭时，Provider 会先尝试显示它，再提示到「设置 → 隐私与安全性 → 开发者模式」打开，并在重启后确认。
+
+```sh
+mearl browser_manage --local --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
+mearl tab_list --browser '<browserId>'
+mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
+mearl page_screenshot --browser '<browserId>' --payload '{"tabId":1}' --output screen.png
+```
+
+`page_snapshot` 读取 iPhone 的无障碍树。竖屏时，可用 `page_click` 点击当前快照中带 `@eN` 的控件，也可按视口坐标点击、拖动或滚动。取过截图后，坐标输入沿用当前截图的像素尺寸。可用 `page_type` 和 `selector: ":focus"` 向已聚焦的输入框输入。指定 `appId` 可启动并接入原生 App，传入 `attachExisting: true` 可接入已在前台的指定 App。`detach` 保留 App。由 Provider 启动的 App 实例可用 `close` 退出。
+
+如需启动 App 后继续控制当前设备屏幕，同时传入 `nativeMode: "screen"` 和 `appId`。此模式由 CoreDevice 打开指定 App，控制范围是设备屏幕。用 `detach` 断开连接。
+
+`page_type` 临时使用系统剪贴板，并通过无障碍树确认输入。若 App 隐藏或改写输入，Mearl 可能提示结果无法确认。此时先检查界面，再决定是否重试。
+
 ## 从源码安装
 
 在本仓库根目录运行以下命令。平台工具按上面的说明安装。
@@ -89,3 +106,7 @@ pnpm build
 pnpm pack
 npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to/mearl-provider-mobile-<version>.tgz'
 ```
+
+## 致谢
+
+感谢 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 和 [iphone-cli](https://github.com/HyunSeob/iphone-cli) 为 iOS 设备通信、网页调试和原生操作提供实现参考。

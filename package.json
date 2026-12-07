@@ -1,7 +1,7 @@
 {
   "name": "@mearl/provider-mobile",
   "version": "0.2.1",
-  "description": "Open and debug Android Chrome and iOS Safari with Mearl",
+  "description": "Control phone browsers and native iOS interfaces with Mearl",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
@@ -89,6 +89,19 @@
             "attachExisting": {
               "type": "boolean",
               "formHidden": true
+            },
+            "nativeApp": {
+              "type": "boolean",
+              "formHidden": true
+            },
+            "appId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "nativeMode": {
+              "type": "string",
+              "enum": ["screen", "app"]
             }
           },
           "required": [
@@ -167,6 +180,18 @@
               "values": {
                 "platform": "ios"
               }
+            },
+            {
+              "id": "ios-native",
+              "title": "iOS 原生界面",
+              "description": "通过 USB 接入已信任此 Mac 且已开启开发者模式的 iOS 27 或更新版本设备。",
+              "locales": {
+                "en": {
+                  "title": "Native iOS interface",
+                  "description": "Connect a trusted iPhone running iOS 27 or later to this Mac over USB with Developer Mode enabled."
+                }
+              },
+              "values": { "platform": "ios", "nativeApp": true }
             },
             {
               "id": "ios-webview",

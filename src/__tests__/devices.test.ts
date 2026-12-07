@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { discoverPhones, parseAdbDevices } from '../devices.js';
+import { listMuxDevices } from '../ios/usb.js';
+
+vi.mock('../ios/usb.js', () => ({ listMuxDevices: vi.fn() }));
 
 describe('phone discovery', () => {
   it('distinguishes USB, ADB mDNS, TCP and blocked devices', () => {
@@ -32,40 +32,15 @@ describe('phone discovery', () => {
   });
 
   it('lists iPhones without attempting pairing and prefers USB for the same phone', async () => {
-    const run = vi.fn(async (_tool: string, args: string[]) =>
-      args.includes('--usb') ? '["abcd-01"]' : '["abcd-01","abcd-02"]',
-    );
-    const result = await discoverPhones('ios', run);
-    expect(result.devices).toMatchObject([
+    vi.mocked(listMuxDevices).mockResolvedValueOnce([
+      { id: 'abcd-01', connection: 'wifi', number: 2 },
+      { id: 'abcd-01', connection: 'usb', number: 3 },
+      { id: 'abcd-02', connection: 'wifi', number: 4 },
+    ]);
+    expect((await discoverPhones('ios')).devices).toMatchObject([
       { id: 'abcd-01', connection: 'usb' },
       { id: 'abcd-02', connection: 'wifi' },
     ]);
-    expect(run.mock.calls.map(call => call[1])).toEqual([
-      ['usbmux', 'list', '--usb', '--simple'],
-      ['usbmux', 'list', '--network', '--simple'],
-    ]);
-  });
-
-  it.skipIf(process.platform === 'win32')('finds iOS tools installed outside the Provider PATH', async () => {
-    const home = await mkdtemp(join(tmpdir(), 'mearl-mobile-home-'));
-    try {
-      const bin = join(home, '.local', 'bin');
-      await mkdir(bin, { recursive: true });
-      await writeFile(
-        join(bin, 'pymobiledevice3'),
-        '#!/bin/sh\ncase "$3" in --usb) echo \'["abcd-01"]\';; *) echo \'[]\';; esac\n',
-        { mode: 0o700 },
-      );
-      vi.stubEnv('HOME', home);
-      vi.stubEnv('PATH', '/usr/bin:/bin');
-      vi.stubEnv('MEARL_IOS_PYMOBILEDEVICE3', undefined);
-      await expect(discoverPhones('ios')).resolves.toMatchObject({
-        devices: [{ id: 'abcd-01', connection: 'usb' }],
-      });
-    } finally {
-      vi.unstubAllEnvs();
-      await rm(home, { recursive: true, force: true });
-    }
   });
 
   it('separates an empty device list from a missing tool or malformed output', async () => {
@@ -82,7 +57,8 @@ describe('phone discovery', () => {
     ).resolves.toMatchObject({
       problem: { code: 'TOOL_MISSING', message: { en: expect.stringContaining('Platform-Tools') } },
     });
-    await expect(discoverPhones('ios', async () => 'invalid JSON')).resolves.toMatchObject({
+    vi.mocked(listMuxDevices).mockRejectedValueOnce(new Error('usbmuxd is unavailable'));
+    await expect(discoverPhones('ios')).resolves.toMatchObject({
       problem: { code: 'DISCOVERY_FAILED' },
     });
   });

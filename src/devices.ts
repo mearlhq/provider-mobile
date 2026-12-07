@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
-import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
+import { listMuxDevices } from './ios/usb.js';
 
 export type Platform = 'android' | 'ios';
 
@@ -40,34 +39,13 @@ export const phoneHelp: Record<Platform, Message> = {
   },
 };
 
-const installHelp: Record<Platform, Message> = {
-  android: {
-    en: 'Install Android SDK Platform-Tools and add adb to PATH, or set MEARL_ANDROID_ADB to its path.',
-    zh: '请安装 Android SDK Platform-Tools 并将 adb 加入 PATH，或通过 MEARL_ANDROID_ADB 指定路径。',
-  },
-  ios: {
-    en: 'Install pymobiledevice3 with pipx install pymobiledevice3 and put it on PATH, or set MEARL_IOS_PYMOBILEDEVICE3.',
-    zh: '请执行 pipx install pymobiledevice3 并确认命令在 PATH 中，或通过 MEARL_IOS_PYMOBILEDEVICE3 指定路径。',
-  },
+const androidInstallHelp: Message = {
+  en: 'Install Android SDK Platform-Tools and add adb to PATH, or set MEARL_ANDROID_ADB to its path.',
+  zh: '请安装 Android SDK Platform-Tools 并将 adb 加入 PATH，或通过 MEARL_ANDROID_ADB 指定路径。',
 };
 
-export function executable(platform: Platform): string {
-  return platform === 'android'
-    ? process.env.MEARL_ANDROID_ADB?.trim() || 'adb'
-    : process.env.MEARL_IOS_PYMOBILEDEVICE3?.trim() || 'pymobiledevice3';
-}
-
-export function iosToolEnvironment(): NodeJS.ProcessEnv {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !name.startsWith('PYMOBILEDEVICE3_') || name === 'PYMOBILEDEVICE3_USBMUX',
-    ),
-  );
-  if (process.platform !== 'win32') {
-    // GUI-launched providers may lack the default pipx and uv executable directory.
-    env.PATH = [env.PATH ?? '/usr/bin:/bin', join(homedir(), '.local', 'bin')].filter(Boolean).join(delimiter);
-  }
-  return env;
+export function executable(_platform: 'android'): string {
+  return process.env.MEARL_ANDROID_ADB?.trim() || 'adb';
 }
 
 export function parseAdbDevices(output: string): Phone[] {
@@ -98,51 +76,31 @@ export function parseAdbDevices(output: string): Phone[] {
   });
 }
 
-function iosIds(output: string): string[] {
-  const values: unknown = JSON.parse(output);
-  if (
-    !Array.isArray(values) ||
-    !values.every(id => typeof id === 'string' && /^[\da-f-]+$/i.test(id))
-  )
-    throw new Error('Unexpected pymobiledevice3 device list');
-  return values;
-}
-
 export async function discoverPhones(
   platform: Platform,
   run: RunCommand = runCommand,
 ): Promise<Discovery> {
   try {
-    const tool = executable(platform);
     if (platform === 'android')
-      return { platform, devices: parseAdbDevices(await run(tool, ['devices', '-l'])) };
+      return { platform, devices: parseAdbDevices(await run(executable('android'), ['devices', '-l'])) };
 
-    const env = iosToolEnvironment();
-    const [usb, wifi] = await Promise.all(
-      (['usb', 'network'] as const).map(async connection =>
-        iosIds(await run(tool, ['usbmux', 'list', `--${connection}`, '--simple'], env)),
-      ),
-    );
-    const devices: Phone[] = [...new Set([...usb, ...wifi])].map(id => ({
-      id,
-      name: 'iPhone / iPad',
-      connection: usb.includes(id) ? 'usb' : 'wifi',
-      status: 'ready',
-    }));
-    return { platform, devices };
+    const devices = new Map<string, Phone>();
+    for (const { id, connection } of await listMuxDevices()) {
+      if (!devices.has(id) || connection === 'usb')
+        devices.set(id, { id, connection, name: 'iPhone / iPad', status: 'ready' });
+    }
+    return { platform, devices: [...devices.values()] };
   } catch (error) {
-    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    const missing = platform === 'android' && (error as NodeJS.ErrnoException).code === 'ENOENT';
     return {
       platform,
       devices: [],
       problem: {
         code: missing ? 'TOOL_MISSING' : 'DISCOVERY_FAILED',
-        message: missing
-          ? installHelp[platform]
-          : {
-              en: 'Could not read the device list. Check the connection and authorization, then refresh the device list in Mearl.',
-              zh: '未能读取设备列表。请检查设备连接和授权，然后在 Mearl 中刷新设备列表。',
-            },
+        message: missing ? androidInstallHelp : platform === 'ios' ? phoneHelp.ios : {
+          en: 'Could not read the device list. Check the connection and authorization, then refresh the device list in Mearl.',
+          zh: '未能读取设备列表。请检查设备连接和授权，然后在 Mearl 中刷新设备列表。',
+        },
       },
     };
   }

@@ -17,9 +17,9 @@ npx @mearl/setup provider install @mearl/provider-mobile
 Install the tools for your platform:
 
 - **Android Chrome**: Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools). For USB, accept the debugging prompt on the phone. On Android 11 or later, use wireless debugging on the same Wi-Fi network and run `adb pair <address:pairing-port>` with the address shown on the phone. If ADB does not automatically connect, run `adb connect <address:connection-port>` with the port on the main Wireless debugging screen.
-- **iOS Safari**: Follow the [pymobiledevice3 installation guide](https://doronz88.github.io/pymobiledevice3/latest/installation/) and use a version with `webinspector cdp`. Trust the computer over USB, enable Web Inspector in Settings → Apps → Safari → Advanced, and keep the phone unlocked. For Wi-Fi, [enable network connections](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/#web-inspector) while connected over USB, then check the connection type in Mearl’s device list.
+- **iOS Safari / App WebView**: Connect over USB, trust the computer on the iPhone, enable Web Inspector in Settings → Apps → Safari → Advanced, and keep the phone unlocked. Apps must make their WebViews inspectable. macOS uses the system usbmuxd. Linux requires a running usbmuxd. For Wi-Fi, [enable network connections](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/#web-inspector) over USB first. The device must appear in the local usbmuxd device list.
 
-On macOS and Linux, the Provider also searches `~/.local/bin` for iOS tools. For other install locations, set `MEARL_ANDROID_ADB` or `MEARL_IOS_PYMOBILEDEVICE3` to the executable's absolute path in the host environment. For a custom iOS launcher, set `MEARL_IOS_PYTHON` to a Python interpreter with `pymobiledevice3` installed.
+If adb is installed in a custom location, set `MEARL_ANDROID_ADB` to its absolute path.
 
 ## Browser Manager
 
@@ -79,6 +79,23 @@ While connected, the Provider requests that iOS stay out of system idle sleep an
 
 Tab recording is unavailable on both platforms. Safari also lacks system download transfer and timezone overrides. Run `get_capabilities` to see the actions exposed by the current connection.
 
+### Native iOS interface
+
+Connect a trusted iPhone running iOS 27 or later to a Mac via USB. Native control uses Developer Mode and a compatible developer image. If Developer Mode is disabled, the Provider tries to reveal the switch before prompting you to turn it on under Settings → Privacy & Security → Developer Mode and confirm after restarting.
+
+```sh
+mearl browser_manage --local --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
+mearl tab_list --browser '<browserId>'
+mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
+mearl page_screenshot --browser '<browserId>' --payload '{"tabId":1}' --output screen.png
+```
+
+`page_snapshot` reads the iPhone accessibility tree. In portrait orientation, use the current snapshot’s `@eN` references to click controls, or use viewport points for clicks and drags. After taking a screenshot, coordinate input uses screenshot pixels. Use `page_type` with `selector` set to `:focus` to type into an active input. Supply `appId` to launch and attach to an App, or use `attachExisting: true` for the specified foreground App. `detach` leaves the App running. `close` can quit an App that the Provider started.
+
+To open an App before controlling the current device screen, pass both `nativeMode: "screen"` and `appId`. CoreDevice opens the requested App and the instance controls the device screen. Use `detach` to disconnect.
+
+`page_type` temporarily uses the system clipboard and confirms the input through the accessibility tree. If the App hides or reformats the text, Mearl may report that it could not confirm the result. Check the screen before retrying.
+
 ## Install from source
 
 Run these commands from the open-source repository root. Install platform tools separately.
@@ -89,3 +106,7 @@ pnpm build
 pnpm pack
 npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to/mearl-provider-mobile-<version>.tgz'
 ```
+
+## Acknowledgments
+
+Thanks to [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) and [iphone-cli](https://github.com/HyunSeob/iphone-cli) for reference implementations of iOS device communication, web inspection, and native interactions.

@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { executable, iosToolEnvironment, runCommand, type Phone, type Platform } from './devices.js';
+import { executable, runCommand, type Phone, type Platform } from './devices.js';
 import type { ProviderActionContext } from '@mearl/provider';
 import { requestMobileHost } from './host-socket.js';
-import { startIosIdleSleepAssertion } from './ios-idle-sleep.js';
+import { openIosWebCdp } from './ios/web-cdp.js';
 import { openSafariBridge, type SafariBridge } from './safari-bridge.js';
 import { openAndroidWebViewBridge, readAndroidWebViewPages } from './android-webview-bridge.js';
 
@@ -22,6 +22,7 @@ export interface DebugLink extends Tunnel {
   endpoint: string;
   upstreamEndpoint?: string;
   safari?: SafariBridge;
+  launchSafari?: (signal: AbortSignal) => Promise<void>;
   webviewPages?: boolean;
 }
 
@@ -33,8 +34,6 @@ export interface BrowserConnection {
   dispose(): Promise<void>;
 }
 
-const bridgeHelp =
-  'Unlock the device, open Safari, enable Web Inspector, and confirm the computer is trusted.';
 const androidHelp =
   'Open Chrome on the selected device and check its USB or wireless debugging connection.';
 
@@ -78,84 +77,6 @@ async function connectAndroid(phone: Phone, webview?: string): Promise<Tunnel> {
   };
 }
 
-async function connectIos(phone: Phone, signal: AbortSignal): Promise<Tunnel> {
-  // The bridge CLI can select a different device through its environment defaults.
-  const env = iosToolEnvironment();
-  const child = spawn(
-    executable('ios'),
-    [
-      'webinspector',
-      'cdp',
-      '--udid',
-      phone.id,
-      ...(phone.connection === 'wifi' ? ['--mobdev2'] : []),
-      '--host',
-      '127.0.0.1',
-      '--port',
-      '0',
-    ],
-    { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
-  );
-  child.stdout.resume();
-  let stderr = '';
-  const controller = new AbortController();
-  const abort = () => controller.abort(signal.reason);
-  signal.addEventListener('abort', abort, { once: true });
-  if (signal.aborted) abort();
-  try {
-    return await new Promise<Tunnel>((resolve, reject) => {
-      const wait = setTimeout(
-        () => controller.abort(new Error(`iOS CDP bridge timed out. ${bridgeHelp}`)),
-        12_000,
-      );
-      const cleanup = () => {
-        clearTimeout(wait);
-        child.stderr.off('data', onOutput);
-        child.stderr.resume();
-        child.off('exit', onExit);
-        controller.signal.removeEventListener('abort', onAbort);
-      };
-      const onAbort = () => {
-        cleanup();
-        reject(controller.signal.reason);
-      };
-      const onError = (error: Error) => {
-        cleanup();
-        reject(new Error(`Could not run pymobiledevice3. ${bridgeHelp}`, { cause: error }));
-      };
-      const onExit = () => {
-        cleanup();
-        const outdated = /No such command ['"]cdp|No such option/i.test(stderr);
-        reject(
-          new Error(
-            outdated
-              ? 'Update pymobiledevice3 to a version with webinspector cdp and Wi-Fi support.'
-              : `The iOS CDP bridge exited. ${bridgeHelp}`,
-          ),
-        );
-      };
-      const onOutput = (chunk: Buffer) => {
-        stderr = (stderr + chunk.toString()).slice(-4_096);
-        // Uvicorn reports the actual bound port after startup when given port 0.
-        const match = /Uvicorn running on http:\/\/127\.0\.0\.1:(\d+)\b/.exec(stderr);
-        if (!match) return;
-        cleanup();
-        resolve({ port: Number(match[1]), dispose: () => stopChild(child) });
-      };
-      child.once('error', onError);
-      child.once('exit', onExit);
-      child.stderr.on('data', onOutput);
-      controller.signal.addEventListener('abort', onAbort, { once: true });
-      if (controller.signal.aborted) onAbort();
-    });
-  } catch (error) {
-    await stopChild(child);
-    throw error;
-  } finally {
-    signal.removeEventListener('abort', abort);
-  }
-}
-
 export async function readDebugEndpoint(port: number): Promise<string | undefined> {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
@@ -196,13 +117,28 @@ export async function openDebugLink(
   webview?: string,
 ): Promise<DebugLink> {
   signal.throwIfAborted();
-  const link = await (platform === 'android' ? connectAndroid(phone, webview) : connectIos(phone, signal));
+  if (platform === 'ios') {
+    const link = await openIosWebCdp(phone, signal);
+    try {
+      const safari = await openSafariBridge(link.endpoint, link.port);
+      if (signal.aborted) {
+        await safari.dispose();
+        signal.throwIfAborted();
+      }
+      return { ...link, endpoint: safari.endpoint, upstreamEndpoint: link.endpoint, safari,
+        async dispose() { await Promise.all([safari.dispose(), link.dispose()]); } };
+    } catch (error) {
+      await link.dispose().catch(() => {});
+      throw error;
+    }
+  }
+  const link = await connectAndroid(phone, webview);
   try {
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
       signal.throwIfAborted();
       const endpoint = await readDebugEndpoint(link.port);
-      if (!endpoint && webview && platform === 'android') {
+      if (!endpoint && webview) {
         const bridge = await openAndroidWebViewBridge(link.port).catch(() => undefined);
         if (bridge) {
           return {
@@ -211,35 +147,10 @@ export async function openDebugLink(
           };
         }
       }
-      if (endpoint) {
-        if (platform === 'android') return { ...link, endpoint };
-        const safari = await openSafariBridge(endpoint, link.port);
-        if (signal.aborted) {
-          await safari.dispose();
-          signal.throwIfAborted();
-        }
-        const assertionLifetime = new AbortController();
-        const idleSleepAssertion = startIosIdleSleepAssertion(
-          phone, AbortSignal.any([signal, assertionLifetime.signal]),
-        ).catch(() => undefined);
-        return {
-          ...link,
-          endpoint: safari.endpoint,
-          upstreamEndpoint: endpoint,
-          safari,
-          async dispose() {
-            assertionLifetime.abort();
-            await Promise.all([
-              link.dispose(),
-              safari.dispose(),
-              idleSleepAssertion.then(worker => worker && stopChild(worker, () => worker.stdin.end())),
-            ]);
-          },
-        };
-      }
+      if (endpoint) return { ...link, endpoint };
       await delay(200, undefined, { signal });
     }
-    throw new Error(webview ? 'Android WebView is no longer available. Reopen the page in its app.' : platform === 'android' ? androidHelp : bridgeHelp);
+    throw new Error(webview ? 'Android WebView is no longer available. Reopen the page in its app.' : androidHelp);
   } catch (error) {
     await link.dispose().catch(() => {});
     throw error;
