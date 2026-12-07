@@ -1,6 +1,6 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Open and debug Android Chrome and iOS Safari with Mearl",
   "type": "module",
   "license": "Apache-2.0",
