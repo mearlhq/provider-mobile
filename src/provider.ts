@@ -257,14 +257,20 @@ export class MobileProvider {
   }
 
   private openTarget(operation: BrowserProviderOpenOperation,
-    { platform, deviceId, webview, nativeApp, appId, nativeMode }: JsonObject, deadline?: number) {
+    { platform, deviceId, webview, nativeApp, appId, nativeMode, url }: JsonObject, deadline?: number) {
     const attachOnly = operation === 'attach';
+    if (url !== undefined) {
+      if (attachOnly || nativeApp !== true)
+        throw new PageActionPreconditionError('Use url with browser_manage launch and nativeApp: true.');
+      if (typeof url !== 'string' || /[\u0000-\u0020\u007f]/.test(url) || !URL.canParse(url))
+        throw new PageActionPreconditionError('Supply an absolute URL handled by the App.');
+    }
     if (nativeApp === true) {
       if (webview !== undefined) throw new Error('Use a separate browser connection for an App WebView.');
       if (!attachOnly && appId === undefined)
         throw new Error('Supply appId to launch a native App. Use browser_manage attach for the device screen.');
       return this.openNative(platform as Platform, deviceId as string | undefined, appId as string | undefined,
-        attachOnly, deadline, nativeMode as IosNativeMode | undefined);
+        attachOnly, deadline, nativeMode as IosNativeMode | undefined, url);
     }
     if (appId !== undefined || nativeMode !== undefined) throw new Error('Set nativeApp to true to select an App or device screen.');
     if (!attachOnly && webview !== undefined) throw new Error('Use browser_manage attach for an existing App WebView.');
@@ -303,9 +309,12 @@ export class MobileProvider {
         ...form.inputSchema.properties,
         appId: { type: 'string', title: platform === 'ios' ? 'App Bundle ID' : 'Android package name',
           ...(operation === 'attach' ? { description: '留空时接入当前设备屏幕。', locales: { en: { description: 'Leave blank to attach to the device screen.' } } } : {}) },
-        ...(operation === 'launch' ? { nativeMode: { type: 'string', title: '控制目标', options: [
-          { value: 'screen', label: '设备屏幕' }, { value: 'app', label: '指定 App' },
-        ] } } : {}),
+        ...(operation === 'launch' ? {
+          url: metadata.browserType.inputSchema!.properties.url,
+          nativeMode: { type: 'string', title: '控制目标', options: [
+            { value: 'screen', label: '设备屏幕' }, { value: 'app', label: '指定 App' },
+          ] },
+        } : {}),
       }, required: operation === 'launch' ? [...(form.inputSchema.required ?? []), 'appId'] : form.inputSchema.required },
     };
     if (selectedVariant !== 'android-webview') return form;
@@ -350,7 +359,7 @@ export class MobileProvider {
   }
 
   private async openNative(platform: Platform, deviceId?: string, appId?: string, attachOnly = false, deadline?: number,
-    mode: IosNativeMode = appId ? 'app' : 'screen'): Promise<ProviderBrowser> {
+    mode: IosNativeMode = appId ? 'app' : 'screen', url?: string): Promise<ProviderBrowser> {
     if (mode === 'app' && !appId) throw new PageActionPreconditionError('Supply appId to select a native App target.');
     if (mode === 'screen' && appId && attachOnly)
       throw new PageActionPreconditionError('Omit appId to attach to the current screen, or allow launch to open the specified App.');
@@ -369,16 +378,16 @@ export class MobileProvider {
       const previous = this.phones.get(browserId);
       if (previous?.native && previous.browser.status === 'connected') {
         if (appId) {
-          if (mode === 'app') await previous.native.bringToForeground(attachOnly, deadline, signal);
-          else if (!attachOnly) await previous.native.launchOnScreen(appId, deadline, signal);
+          if (mode === 'app') await previous.native.bringToForeground(attachOnly, deadline, signal, url);
+          else if (!attachOnly) await previous.native.launchOnScreen(appId, deadline, signal, url);
           this.invalidateWebTargets(platform, phone.id);
         }
         return previous.browser;
       }
       if ([...this.phones.values()].some(entry => entry.deviceId === phone.id && entry.platform === platform && entry.native))
         throw new Error('Detach the existing native target on this phone before connecting another App.');
-      const native = await (platform === 'ios' ? IosNative.open(phone, appId, attachOnly, signal, deadline, mode) :
-        this.deps.openAndroidNative(phone, appId, attachOnly, signal, deadline, mode));
+      const native = await (platform === 'ios' ? IosNative.open(phone, appId, attachOnly, signal, deadline, mode, url) :
+        this.deps.openAndroidNative(phone, appId, attachOnly, signal, deadline, mode, url));
       if (signal.aborted) { await native.dispose(); signal.throwIfAborted(); }
       if (appId && !attachOnly) this.invalidateWebTargets(platform, phone.id);
       const actions = native.actions;

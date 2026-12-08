@@ -117,18 +117,18 @@ export class IosNative {
   }
 
   static async open(phone: Phone, appId: string | undefined, attachOnly: boolean, signal: AbortSignal, deadline?: number,
-    mode: IosNativeMode = appId ? 'app' : 'screen') {
+    mode: IosNativeMode = appId ? 'app' : 'screen', url?: string) {
     const limited = withinDeadline(deadline ?? Date.now() + 90_000, signal, 180_000);
     const device = await IosDevice.open(phone, limited);
     const native = new IosNative(phone, mode === 'app' ? appId : undefined, device);
     try {
       if (!appId) return native;
       if (mode === 'screen') {
-        if (!attachOnly) await native.launch(appId, limited);
+        if (!attachOnly) await native.launch(appId, limited, url);
         return native;
       }
       const previous = await device.appProcesses(appId, limited);
-      const initial = attachOnly || previous.length ? await device.ax.snapshot(limited) : undefined;
+      const initial = attachOnly || (url === undefined && previous.length) ? await device.ax.snapshot(limited) : undefined;
       const foreground = previous.find(process => process.pid === initial?.apps[0]?.pid);
       if (foreground) {
         native.appPid = foreground.pid;
@@ -136,7 +136,7 @@ export class IosNative {
       }
       if (attachOnly)
         throw new PageActionPreconditionError(`Bring ${appId} to the foreground and attach again.`);
-      const pid = await native.launch(appId, limited);
+      const pid = await native.launch(appId, limited, url);
       native.appPid = pid;
       if (!previous.some(process => process.pid === pid)) native.ownerPid = pid;
       device.ax.close();
@@ -151,20 +151,20 @@ export class IosNative {
     }
   }
 
-  private async launch(appId: string, signal: AbortSignal) {
-    try { return await this.device.apps.launch(appId, signal); }
+  private async launch(appId: string, signal: AbortSignal, url?: string) {
+    try { return await this.device.apps.launch(appId, signal, url); }
     catch (error) {
       throw new PageActionDispatchUncertainError('The iPhone did not confirm opening the App. Check the screen before retrying.', { cause: error });
     }
   }
 
-  async launchOnScreen(appId: string, deadline?: number, signal?: AbortSignal) {
+  async launchOnScreen(appId: string, deadline?: number, signal?: AbortSignal, url?: string) {
     this.invalidate();
-    try { await this.launch(appId, withinDeadline(deadline, signal)); }
+    try { await this.launch(appId, withinDeadline(deadline, signal), url); }
     finally { this.device.ax.close(); }
   }
 
-  async bringToForeground(attachOnly: boolean, deadline?: number, signal?: AbortSignal) {
+  async bringToForeground(attachOnly: boolean, deadline?: number, signal?: AbortSignal, url?: string) {
     if (!this.appId || this.appPid === undefined) throw new Error('This target does not represent an iOS App.');
     const limited = withinDeadline(deadline, signal);
     this.invalidate();
@@ -173,7 +173,7 @@ export class IosNative {
     const expected = this.appPid;
     if (!(await this.device.appProcesses(this.appId, limited)).some(process => process.pid === expected))
       throw new PageActionPreconditionError('The iOS App process changed. Detach and reconnect it.');
-    if (await this.launch(this.appId, limited) !== expected)
+    if (await this.launch(this.appId, limited, url) !== expected)
       throw new PageActionDispatchUncertainError('The iPhone opened a different App process. Detach and reconnect it.');
     this.device.ax.close();
     await this.waitForForeground(expected, limited);

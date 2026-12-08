@@ -141,7 +141,23 @@ it('opens a requested App without making the screen target own its process', asy
   try {
     expect(target.appId).toBeUndefined();
     expect(target.owned).toBe(false);
-    expect(launch).toHaveBeenCalledExactlyOnceWith(appId, expect.any(AbortSignal));
+    expect(launch).toHaveBeenCalledExactlyOnceWith(appId, expect.any(AbortSignal), undefined);
+  } finally { await target.dispose(); }
+});
+
+it('passes each URL to CoreDevice for an already foreground App without taking ownership', async () => {
+  const { launch, appProcesses } = fixture();
+  appProcesses.mockResolvedValue([{ pid: app.pid }]);
+  const first = 'exampleapp://detail/1';
+  const second = 'exampleapp://detail/2';
+  const target = await IosNative.open(phone, appId, false, signal(), undefined, 'app', first);
+  try {
+    expect(target.owned).toBe(false);
+    await target.bringToForeground(false, undefined, signal(), second);
+    expect(launch.mock.calls).toEqual([
+      [appId, expect.any(AbortSignal), first],
+      [appId, expect.any(AbortSignal), second],
+    ]);
   } finally { await target.dispose(); }
 });
 

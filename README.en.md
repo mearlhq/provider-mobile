@@ -112,6 +112,16 @@ Choose the Android native interface launch form or set `platform: "android"` and
 
 Use `tab_list` to obtain the screen tab, then take an accessibility snapshot. The provider supports structured taps and editing, coordinate gestures, scroll, common key events, waits and PNG screenshots. App mode verifies the foreground window before input. Device-screen mode can handle system prompts. ADB text input accepts printable ASCII. Clearing a field and modifier combinations require Android’s `input keycombination` command. The Android native path still needs device verification.
 
+### Launch a native app with a URL
+
+The Android and iOS app launch forms have an optional Launch URL field. In the CLI, use `browser_manage launch` and pass `nativeApp: true`, `appId`, and `url` in `providerOptions`.
+
+```sh
+mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true,"appId":"com.example.app","url":"exampleapp://detail/123"}}'
+```
+
+On Android, use `platform: "android"` and the app's package name as `appId`. On iOS, use the bundle ID. The Provider sends the URL over the existing CoreDevice connection. Pass a complete URL the target app handles. The app also receives the URL when already in the foreground. Its routing determines which page opens. Use a screenshot or snapshot to verify the result.
+
 ### Switching between native and web targets
 
 Native and web targets use separate browser IDs. Launch the same native target again to bring its app to the foreground. After switching, use `tab_list` or a fresh snapshot to resolve the tab and refs in the current target. Safari native dialogs can be handled through the iPhone native target when it exposes the relevant controls.
@@ -129,4 +139,4 @@ npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to
 
 ## Acknowledgments
 
-Thanks to [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) and [iphone-cli](https://github.com/HyunSeob/iphone-cli) for reference implementations of iOS device communication, web inspection, and native interactions, and to [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) for mirroring Apple's developer image assets.
+Thanks to [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) and [iphone-cli](https://github.com/HyunSeob/iphone-cli) for reference implementations of iOS device communication, web inspection, and native interactions, to [Pinky](https://github.com/DIYgod/pinky/blob/fc9b5e6ea400/internal/driver/ios/apps.go#L631-L657) for documenting the CoreDevice URL parameter, and to [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) for mirroring Apple's developer image assets.

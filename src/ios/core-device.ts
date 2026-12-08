@@ -51,14 +51,15 @@ export interface NativeProcess { pid: number; path?: string; bundleId?: string }
 export class NativeAppService {
   constructor(private readonly services: DeviceServices) {}
 
-  async launch(bundleId: string, signal: AbortSignal) {
+  async launch(bundleId: string, signal: AbortSignal, url?: string) {
     const service = await this.services.xpc(appService, signal);
     try {
       const response = xpcRecord(await invoke(service, 'launchapplication', {
         applicationSpecifier: { bundleIdentifier: { _0: bundleId } },
         options: { arguments: [], environmentVariables: {}, standardIOUsesPseudoterminals: true,
           startStopped: false, terminateExisting: false, user: { shortName: 'mobile' },
-          platformSpecificOptions: binaryPlist({}) },
+          platformSpecificOptions: binaryPlist({}),
+          ...(url === undefined ? {} : { payloadURL: { relative: url } }) },
         standardIOIdentifiers: {},
       }, signal));
       const pid = processId(response.processToken) ?? processId(response);

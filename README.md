@@ -118,6 +118,16 @@ mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
 
 用无障碍树引用点击、输入和拖动，也支持坐标触摸、滚动、常用按键、等待和 PNG 截图。指定 App 时，输入前要确认该 App 的窗口仍在前台。权限窗口等系统界面用设备屏幕模式操作。Android ADB 文字输入支持可打印 ASCII，清空和组合键依赖设备提供的 `input keycombination`。ADB 不使用辅助 APK。
 
+### 通过链接启动原生 App
+
+在「启动 Android App」或「启动 iOS App」表单中，可填写「启动链接」。CLI 使用 `browser_manage launch`，在 `providerOptions` 中同时传入 `nativeApp: true`、`appId` 和 `url`。
+
+```sh
+mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true,"appId":"com.example.app","url":"exampleapp://detail/123"}}'
+```
+
+Android 使用 `platform: "android"`，`appId` 填包名。iOS 的 `appId` 填 Bundle ID，链接通过现有 CoreDevice 连接传递。使用目标 App 能处理的完整链接。App 已经在前台时也会收到链接，具体页面由 App 路由决定，可用截图或快照确认。
+
 ### 原生 App 和网页之间切换
 
 同设备的原生目标与 Safari、Chrome 或 App WebView 保持各自的 `browserId`。在同一个任务中切回原生目标时，可再次用同样的 `browser_manage launch` 参数打开指定 App。通过网页的目标重新运行 `tab_list` 获取最新标签。每次切换后重新取快照，继续使用该目标自己的控件引用。锁屏或连接变化时，先解锁或重连，然后重新接入。
@@ -135,4 +145,4 @@ npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to
 
 ## 致谢
 
-感谢 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 和 [iphone-cli](https://github.com/HyunSeob/iphone-cli) 为 iOS 设备通信、网页调试和原生操作提供实现参考，以及 [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) 提供 Apple 开发者镜像的下载镜像。
+感谢 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 和 [iphone-cli](https://github.com/HyunSeob/iphone-cli) 为 iOS 设备通信、网页调试和原生操作提供实现参考，[Pinky](https://github.com/DIYgod/pinky/blob/fc9b5e6ea400/internal/driver/ios/apps.go#L631-L657) 为 CoreDevice 的 URL 参数提供参考，以及 [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) 提供 Apple 开发者镜像的下载镜像。

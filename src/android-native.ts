@@ -138,7 +138,7 @@ export class AndroidNative {
   ) {}
 
   static async open(phone: Phone, appId: string | undefined, attachOnly: boolean,
-    signal: AbortSignal, deadline?: number, mode: NativeMode = appId ? 'app' : 'screen', run?: Adb) {
+    signal: AbortSignal, deadline?: number, mode: NativeMode = appId ? 'app' : 'screen', url?: string, run?: Adb) {
     if (mode === 'app' && !appId) throw new PageActionPreconditionError('Supply an Android application package for App mode.');
     if (appId && !packageName.test(appId)) throw new PageActionPreconditionError('Supply an Android package name such as com.example.app.');
     if (appId && mode === 'screen' && attachOnly)
@@ -148,7 +148,7 @@ export class AndroidNative {
     })).stdout);
     const target = new AndroidNative(phone, mode === 'app' ? appId : undefined, adb);
     const limited = target.limit(deadline, signal);
-    if (appId && !attachOnly) await target.launch(appId, limited, mode === 'app');
+    if (appId && !attachOnly) await target.launch(appId, limited, mode === 'app', url);
     await target.assertForeground(limited);
     return target;
   }
@@ -179,28 +179,34 @@ export class AndroidNative {
     const output = await this.shell(`pidof ${appId} || true`, signal);
     return /^\d+$/.test(output.trim()) ? output.trim() : undefined;
   }
-  private async launch(appId: string, signal: AbortSignal, own: boolean) {
-    if (own && await this.foreground(signal) === appId) return;
+  private async launch(appId: string, signal: AbortSignal, own: boolean, url?: string) {
+    if (url === undefined && own && await this.foreground(signal) === appId) return;
     const previous = await this.getPid(appId, signal);
-    const resolved = await this.shell(`cmd package resolve-activity --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${appId}`, signal);
-    const component = resolved.split(/\r?\n/).map(line => line.trim()).find(line =>
-      line.startsWith(`${appId}/`) && /^[\w.]+\/[\w.$]+$/.test(line));
-    if (!component) throw new PageActionPreconditionError('No launchable main activity was found for this Android package.');
-    const result = await this.shell(`am start -W --user current -n ${quote(component)}`, signal);
+    let intent: string;
+    if (url !== undefined) {
+      intent = `-a android.intent.action.VIEW -d ${quote(url)} -p ${appId}`;
+    } else {
+      const resolved = await this.shell(`cmd package resolve-activity --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${appId}`, signal);
+      const component = resolved.split(/\r?\n/).map(line => line.trim()).find(line =>
+        line.startsWith(`${appId}/`) && /^[\w.]+\/[\w.$]+$/.test(line));
+      if (!component) throw new PageActionPreconditionError('No launchable main activity was found for this Android package.');
+      intent = `-n ${quote(component)}`;
+    }
+    const result = await this.shell(`am start -W --user current ${intent}`, signal);
     if (!/^Status:\s*ok\s*$/m.test(result)) throw new PageActionDispatchUncertainError('Android did not confirm launching the App.');
     if (own && !previous && /^LaunchState:\s*COLD\s*$/mi.test(result)) this.ownerPid = await this.getPid(appId, signal);
   }
 
-  async launchOnScreen(appId: string, deadline?: number, signal?: AbortSignal) {
+  async launchOnScreen(appId: string, deadline?: number, signal?: AbortSignal, url?: string) {
     if (!packageName.test(appId)) throw new PageActionPreconditionError('Supply an Android package name.');
     this.invalidate();
-    await this.launch(appId, this.limit(deadline, signal), false);
+    await this.launch(appId, this.limit(deadline, signal), false, url);
   }
-  async bringToForeground(attachOnly: boolean, deadline?: number, shutdown?: AbortSignal) {
+  async bringToForeground(attachOnly: boolean, deadline?: number, shutdown?: AbortSignal, url?: string) {
     if (!this.appId) throw new Error('This target does not represent an Android App.');
     const signal = this.limit(deadline, shutdown);
     this.invalidate();
-    if (!attachOnly) await this.launch(this.appId, signal, false);
+    if (!attachOnly) await this.launch(this.appId, signal, false, url);
     await this.assertForeground(signal);
   }
   async close(deadline?: number) {

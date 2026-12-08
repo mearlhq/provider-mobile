@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { pasteViaClipboard } from '../ios/clipboard.js';
-import { NativeTouch } from '../ios/core-device.js';
+import { NativeAppService, NativeTouch } from '../ios/core-device.js';
 import { mountDeveloperImage } from '../ios/developer-image.js';
 import { binaryPlist, parsePlist, PlistUid } from '../ios/plist.js';
 import { StreamBuffer } from '../ios/usb.js';
@@ -67,6 +67,31 @@ it('skips asset downloads and signing when the developer cryptex is already inst
   await mountDeveloperImage(services, signal);
   expect(request).toHaveBeenCalledExactlyOnceWith({ routine: 'copy-installed', argv: {} }, signal);
   expect(close).toHaveBeenCalledOnce();
+});
+
+it('includes the CoreDevice URL payload only for a link launch', async () => {
+  const request = vi.fn(async (_input: XpcRecord) => ({
+    'CoreDevice.output': { processToken: { processIdentifier: 914n } },
+  }));
+  const close = vi.fn();
+  const xpc = vi.fn().mockResolvedValue({ request, close });
+  const apps = new NativeAppService({ xpc } as unknown as DeviceServices);
+  const signal = new AbortController().signal;
+  const bundleId = 'org.mearl.fixture';
+  const url = 'https://example.com/detail?redirect=exampleapp%3A%2F%2Fhome&source=mobile';
+  await expect(apps.launch(bundleId, signal, url)).resolves.toBe(914);
+  await expect(apps.launch(bundleId, signal)).resolves.toBe(914);
+  const [withUrl, plain] = request.mock.calls.map(([input]) => input);
+  expect(withUrl).toMatchObject({
+    'CoreDevice.featureIdentifier': 'com.apple.coredevice.feature.launchapplication',
+    'CoreDevice.input': {
+      applicationSpecifier: { bundleIdentifier: { _0: bundleId } },
+      options: { terminateExisting: false, payloadURL: { relative: url } },
+    },
+  });
+  expect(xpcRecord(xpcRecord(plain['CoreDevice.input']).options)).not.toHaveProperty('payloadURL');
+  expect(xpc).toHaveBeenCalledWith('com.apple.coredevice.appservice', signal);
+  expect(close).toHaveBeenCalledTimes(2);
 });
 
 it('sends bitmap keyboard reports to the registered service and removes it', async () => {

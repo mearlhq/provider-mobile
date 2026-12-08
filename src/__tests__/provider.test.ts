@@ -84,7 +84,7 @@ describe('mobile Provider runtime', () => {
     const browser = await runtime.launch({ platform: 'ios', nativeApp: true, appId: 'example.test.app' });
     const act = (action: 'run_actions' | 'page_eval', data: Record<string, any>) => runtime.invokeAction({ browserId: browser.browserId, action, data });
     expect(browser).toMatchObject({ status: 'connected', ownership: 'owned', operations: ['close', 'detach'] });
-    expect(native).toHaveBeenCalledWith(usb, 'example.test.app', false, expect.any(AbortSignal), undefined, 'app');
+    expect(native).toHaveBeenCalledWith(usb, 'example.test.app', false, expect.any(AbortSignal), undefined, 'app', undefined);
     expect(openLink).not.toHaveBeenCalled();
     expect(launchBrowser).not.toHaveBeenCalled();
     const batch = await act('run_actions', { tabId: 1, actions: [
@@ -99,6 +99,34 @@ describe('mobile Provider runtime', () => {
     expect(close).toHaveBeenCalledOnce();
     expect(dispose).toHaveBeenCalledOnce();
     expect(publish).toHaveBeenLastCalledWith([]);
+  });
+
+  it.each(['android', 'ios'] as const)('exposes link launch only for native launch and forwards each URL on %s', async platform => {
+    const { runtime, openAndroidNative } = fixture([usb]);
+    const launchOnScreen = vi.fn(async () => {});
+    const native = { title: 'Test screen', owned: false, actions: [], launchOnScreen };
+    const open = platform === 'android' ?
+      openAndroidNative.mockResolvedValue(native as unknown as AndroidNative) :
+      vi.spyOn(IosNative, 'open').mockResolvedValue(native as unknown as IosNative);
+    const appId = 'org.mearl.fixture';
+    const url = 'exampleapp://detail/1';
+    const secondUrl = 'exampleapp://detail/2';
+    const options = { platform, nativeApp: true, appId, nativeMode: 'screen', url };
+    const form = await runtime.getLaunchForm({ variant: `${platform}-native-launch`, values: {} });
+    expect(form.inputSchema.properties).toHaveProperty('url');
+    expect(form.inputSchema.required).not.toContain('url');
+    const attachForm = await runtime.getLaunchForm({ variant: `${platform}-native`, values: {} });
+    expect(attachForm.inputSchema.properties).not.toHaveProperty('url');
+
+    await expect(runtime.attach(options)).rejects.toThrow('Use url with browser_manage launch');
+    await expect(runtime.launch({ platform, url })).rejects.toThrow('nativeApp: true');
+    await expect(runtime.launch({ ...options, url: 'relative/path' })).rejects.toThrow('absolute URL');
+    expect(open).not.toHaveBeenCalled();
+
+    const browser = await runtime.launch(options);
+    expect(open).toHaveBeenCalledExactlyOnceWith(usb, appId, false, expect.any(AbortSignal), undefined, 'screen', url);
+    await expect(runtime.launch({ ...options, url: secondUrl })).resolves.toEqual(browser);
+    expect(launchOnScreen).toHaveBeenCalledExactlyOnceWith(appId, undefined, expect.any(AbortSignal), secondUrl);
   });
 
   it('keeps an attached iOS screen running on detach', async () => {

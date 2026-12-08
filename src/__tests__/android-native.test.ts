@@ -13,7 +13,7 @@ const xml = (buttonX = 10, focus = true) => `<?xml version="1.0" encoding="UTF-8
   </node>
 </hierarchy>`;
 
-function adbf() {
+function adbf(running = false) {
   let current = appId;
   let hierarchy = xml();
   const run = vi.fn(async ([mode, command]: string[]) => {
@@ -21,15 +21,17 @@ function adbf() {
     if (command === 'dumpsys window windows')
       return Buffer.from(`mCurrentFocus=Window{cafebab0 u0 ${current}/.MainActivity}\n`);
     if (command === 'wm size') return Buffer.from('Physical size: 400x800\n');
+    if (command === `pidof ${appId} || true` && running) return Buffer.from('1234\n');
     if (command?.includes('uiautomator dump ')) return Buffer.from(hierarchy);
     if (command?.startsWith('cmd package resolve-activity')) return Buffer.from(`${appId}/.MainActivity\n`);
     if (command?.startsWith('am start -W ')) {
       current = appId;
-      return Buffer.from('Status: ok\nLaunchState: COLD\n');
+      return Buffer.from(`Status: ok\nLaunchState: ${running ? 'HOT' : 'COLD'}\n`);
     }
     return Buffer.alloc(0);
   });
-  const open = (id?: string, attach = true) => AndroidNative.open(phone, id, attach, new AbortController().signal, undefined, undefined, run);
+  const open = (id?: string, attach = true, url?: string) =>
+    AndroidNative.open(phone, id, attach, new AbortController().signal, undefined, undefined, url, run);
   const input = () => run.mock.calls.map(([args]) => args[1]).filter(command => command?.startsWith('input '));
   return { run, open, input, setWindow: (name: string) => { current = name; },
     setXml: (document: string) => { hierarchy = document; } };
@@ -74,6 +76,17 @@ it('rejects unsafe package syntax, quotes text, and clears a focused field', asy
     .resolves.toEqual({ typed: true, textLength: 15 });
   expect(input()).toEqual(['input keycombination 113 29', "input text 'O'\\''Reilly%s&%shome'"]);
   await expect(invoke(target, 'page_type', { selector: ':focus', text: '原生' })).rejects.toThrow('printable ASCII');
+});
+
+it('delivers a quoted deep link to the requested package even when the App is already in front', async () => {
+  const { open, run } = adbf(true);
+  const target = await open(appId, false, "exampleapp://detail?name=O'Reilly&from=mobile");
+  expect(target.owned).toBe(false);
+  expect(run.mock.calls.map(([args]) => args[1])).toEqual([
+    `pidof ${appId} || true`,
+    `am start -W --user current -a android.intent.action.VIEW -d 'exampleapp://detail?name=O'\\''Reilly&from=mobile' -p ${appId}`,
+    'dumpsys window windows',
+  ]);
 });
 
 it('rejects XML document types and allows text-based native waits', async () => {
