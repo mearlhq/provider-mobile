@@ -9,5 +9,4 @@
 
 ## Delivery
 
-- Develop directly on `main` when permitted. Use a `codex/` branch only when branch protection, required review, or unrelated changes make isolation necessary.
-- Use concise English Conventional Commit messages. Verify the exact remote candidate, follow CI to completion, and follow [RELEASING.md](RELEASING.md) to publish the verified archive.
+- Follow the [Mearl delivery rules for standalone Providers](https://github.com/mearlhq/mearl/blob/main/docs/releases.en.md#standalone-providers). Use [the release entry point](RELEASING.md) for publication.

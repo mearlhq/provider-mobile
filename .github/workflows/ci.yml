@@ -9,15 +9,6 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm typecheck && pnpm test && pnpm build
-      - run: pnpm pack
+    uses: mearlhq/.github/.github/workflows/provider-package.yml@b6b3da14ebbf5baf1b5197e80b9166bbadd6a476
+    with:
+      profile: mobile
