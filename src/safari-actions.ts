@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   buildPageDragDomExpression,
   buildPageDragPath,
@@ -16,6 +17,7 @@ import {
   inspectElementsInPage,
   INVALID_NATIVE_SELECTOR_HINT,
   limitPageSnapshotQueryMatches,
+  PageActionDispatchUncertainError,
   PageActionPreconditionError,
   resolvePageDragInput,
   resolvePageNavigateInput,
@@ -36,6 +38,7 @@ import {
   type PageDragDomExecutionResult,
   type PageDragEndpoint,
   type PageDragParams,
+  type PageDownloadParams,
   type PageInspectExecutionResult,
   type PageInspectParams,
   type PageNavigateParams,
@@ -43,9 +46,21 @@ import {
   type PageScrollParams,
   type PageSnapshotParams,
   type PageTypeParams,
+  type SetRuleParams,
 } from '@mearl/browser-core';
-import type { JsonValue } from '@mearl/provider';
+import type { JsonObject, JsonValue } from '@mearl/provider';
 import { captureSafariDom, hoverOnSafariNode, resolveSafariDragTargets, runOnSafariRef, type SafariCapture, type SafariDragTarget, type SafariRef } from './safari-dom.js';
+import {
+  prepareSafariSyncDirectory, readSafariDownload, readSafariDownloadRequest, resolveSafariDownload,
+  safariSystemDownloadLimit, safariSystemFilename, SafariDownloads,
+} from './safari-download.js';
+import { inspectSafariLocalSelection, readSafariLocalSlice, showSafariLocalFilePicker, type SafariLocalSelection } from './safari-local-file.js';
+import { markSafariInputTarget, removeSafariInputTarget } from './safari-native-input.js';
+import { SafariDownloadHandoff, SafariDownloadUnobserved, type SafariCaptureDownload } from './ios/download-capture.js';
+import type { SafariHeaderRuleControl } from './ios/web-cdp.js';
+import type { IosHostedInput, IosNative } from './ios-native.js';
+import type { OpenSafariPickerSession } from './ios/web-cdp.js';
+import type { AxNode } from './ios/accessibility.js';
 import { traverseSafariHistory } from './safari-history.js';
 import type { SafariBridge } from './safari-bridge.js';
 import { SafariTabs } from './safari-tabs.js';
@@ -53,6 +68,31 @@ import { assignSafariFiles, withStagedSafariFiles } from './safari-upload.js';
 import type { BrowserConnection } from './transport.js';
 
 type Request = Parameters<BrowserConnection['invoke']>[0];
+export type SafariNativeDispatch = (
+  bundleId: string, input: IosHostedInput, verifyPage: () => Promise<void>, deadline?: number,
+) => Promise<unknown>;
+
+export type SafariNativeAccess = <T>(
+  bundleId: string, deadline: number | undefined, run: (native: IosNative) => Promise<T>,
+) => Promise<T>;
+
+function canReadNativeSnapshot(data: Request['data']) {
+  return (data.mode === undefined || data.mode === 'full') && data.rootSelector === undefined &&
+    data.rootRef === undefined && data.query === undefined && data.includeWebMcp === undefined &&
+    (data.ancestorDepth === undefined || data.ancestorDepth === 0);
+}
+
+function couldBeBlockedWebPage(error: unknown) {
+  return error instanceof Error && /(?:timed out|deadline exceeded|did not respond|disconnected before returning|did not attach the Web Inspector page)/i.test(error.message);
+}
+
+export function usesNativeSafariInput({ action, data }: Request) {
+  return (action === 'page_click' && data?.clickMode === 'touch') ||
+    (action === 'page_drag' && data?.dragMode === 'touch') ||
+    (action === 'page_press' && data?.pressMode === 'keyboard') ||
+    (action === 'page_download' && (data?.trigger as { clickMode?: unknown } | undefined)?.clickMode === 'touch');
+}
+
 type RefAction = 'page_click' | 'page_type' | 'page_scroll' | 'page_upload' | 'page_hover';
 export type SafariEvaluate = <T>(
   expression: string,
@@ -69,12 +109,30 @@ interface ElementRef extends SafariRef {
 export class SafariActions {
   private readonly key = `mearl.mobile.${randomUUID()}`;
   private readonly refs = new Map<number, Map<string, ElementRef>>();
+  private readonly nativeRefs = new Map<number, { bundleId: string; refs: Map<string, AxNode> }>();
+  private lastVisibleTab?: number;
   private readonly historyInProgress = new Set<number>();
+  private readonly timezones = new Set<number>();
   private readonly tabs: SafariTabs;
+  private readonly downloads = new SafariDownloads();
   private nextRef = 1;
 
-  constructor(private readonly connection: BrowserConnection, bridge?: SafariBridge) {
+  constructor(
+    private readonly connection: BrowserConnection, bridge?: SafariBridge, private readonly nativeDispatch?: SafariNativeDispatch,
+    private readonly captureDownload?: SafariCaptureDownload,
+    private readonly nativeAccess?: SafariNativeAccess,
+    private readonly systemDownloads?: { directory?: string; picker?: OpenSafariPickerSession },
+    private readonly headerRules?: SafariHeaderRuleControl,
+  ) {
     this.tabs = new SafariTabs(connection, bridge);
+  }
+
+  usesNative(request: Request) {
+    if (usesNativeSafariInput(request) || (request.action === 'page_download' && this.systemDownloads?.picker)) return true;
+    if (!this.nativeAccess) return false;
+    return (request.action === 'page_snapshot' && canReadNativeSnapshot(request.data)) ||
+      ((request.action === 'page_click' || request.action === 'page_type') &&
+       this.nativeRefs.has(request.data.tabId as number));
   }
 
   private evaluate(request: Request): SafariEvaluate {
@@ -123,10 +181,10 @@ export class SafariActions {
         return ref;
       },
     });
-    return { tree: tree?.tree ?? null, refs, viewport: new Set(result.viewportIds), truncated: result.truncated, hasFrames: result.hasFrames };
+    return { tree: tree?.tree ?? null, refs, viewport: new Set(result.viewportIds), truncated: result.truncated, hasFrames: result.hasFrames, visible: result.visible };
   }
 
-  private async snapshot(request: Request): Promise<unknown> {
+  private async domSnapshot(request: Request): Promise<unknown> {
     const { tabId, mode = 'full', rootSelector, rootRef, ancestorDepth = 0, depth, maxChars, maxNodes, includeWebMcp, query: input } = (request.data ?? {}) as unknown as PageSnapshotParams;
     if (!['full', 'interactive', 'viewport', 'dom'].includes(mode)) {
       throw new Error('page_snapshot: mode must be one of full, interactive, viewport, dom');
@@ -145,6 +203,8 @@ export class SafariActions {
     if (ancestorDepth && !rootRef) throw new Error('page_snapshot: ancestorDepth requires rootRef');
     const query = resolvePageSnapshotQuery(input);
     const captured = await this.capture(request, this.key, rootSelector, rootRef ? this.ref(tabId, rootRef) : undefined, ancestorDepth, depth);
+    if (captured.visible) this.lastVisibleTab = tabId;
+    else if (this.lastVisibleTab === tabId) this.lastVisibleTab = undefined;
     let omittedFrames = 0;
     if (!rootSelector && !rootRef && captured.tree && captured.hasFrames && (mode === 'full' || mode === 'dom')) {
       const frameDeadline = Math.min(request.deadline ?? Infinity, Date.now() + 6_000);
@@ -196,6 +256,31 @@ export class SafariActions {
     };
   }
 
+  private async snapshot(request: Request) {
+    const tabId = request.data.tabId as number;
+    this.nativeRefs.delete(tabId);
+    try { return await this.domSnapshot(request); }
+    catch (error) {
+      if (!this.nativeAccess || !canReadNativeSnapshot(request.data) || !couldBeBlockedWebPage(error))
+        throw error;
+      const listing = await this.tabs.list(request).catch(() => undefined);
+      const bundleId = listing?.tabs?.find(tab => tab.tabId === tabId)?.bundleId;
+      if (!bundleId || (this.lastVisibleTab !== tabId &&
+          listing?.tabs.filter(tab => tab.bundleId === bundleId).length !== 1)) throw error;
+      const { result, refs } = await this.nativeAccess(bundleId, request.deadline, native =>
+        native.hostedSnapshot(bundleId, request.data, () => `@e${this.nextRef++}`, request.deadline));
+      this.refs.delete(tabId);
+      this.nativeRefs.set(tabId, { bundleId, refs });
+      return { ...result, hint: 'Web Inspector is not responding. This snapshot shows the foreground iOS App, including native dialogs.' };
+    }
+  }
+
+  private nativeRef(tabId: number, selector: unknown) {
+    const target = this.nativeRefs.get(tabId);
+    const ref = typeof selector === 'string' ? target?.refs.get(selector) : undefined;
+    if (target && ref) return { bundleId: target.bundleId, ref };
+  }
+
   private async evaluateAction<T>(
     request: Request & { action: RefAction | 'page_drag' },
     expression: string,
@@ -239,10 +324,74 @@ export class SafariActions {
     return this.evaluateAction(scoped, expression, [key, ref.captureId, ref.index, ...args], unwrap);
   }
 
+  private async nativePage(request: Request, keyboard: boolean) {
+    const tabId = request.data?.tabId;
+    const listing = await this.tabs.list(request);
+    const bundleId = listing.tabs?.find(tab => tab.tabId === tabId)?.bundleId;
+    if (!bundleId)
+      throw new PageActionPreconditionError('The selected Safari/WebView tab could not be linked to an iOS App.');
+    const evaluate = this.evaluate({ ...request, data: { tabId } });
+    const verify = async () => {
+      const { result: active } = await evaluate<boolean>(
+        '(keyboard) => document.visibilityState === "visible" && (!keyboard || document.hasFocus())', [keyboard]);
+      if (!active) throw new PageActionPreconditionError('Select this page on the iPhone before sending native input.');
+    };
+    await verify();
+    return { bundleId, verify };
+  }
+
+  private async nativeTouch(
+    request: Request, endpoints: readonly [string] | readonly [string, string], duration: number, frameId?: string,
+  ) {
+    const dispatch = this.nativeDispatch;
+    if (!dispatch)
+      throw new PageActionPreconditionError('iOS Web Inspector only provides DOM input without an iPhone native connection.');
+    if (endpoints.length === 2 && endpoints[0] === endpoints[1])
+      throw new PageActionPreconditionError('Use two distinct controls for trusted iOS drag.');
+    const tabId = request.data?.tabId as number;
+    const targets = endpoints.map(selector => {
+      const ref = selector.startsWith('@e') ? this.ref(tabId, selector) : undefined;
+      if (ref && frameId && ref.frameId !== frameId)
+        throw new PageActionPreconditionError('The Safari snapshot reference identifies its own frame.');
+      return { selector, ref, frameId: ref?.frameId ?? frameId, marker: `Mearl touch ${randomUUID()}` };
+    });
+    const now = Date.now();
+    const deadline = Math.min(now + 15_000, request.deadline ?? Infinity);
+    if (deadline <= now) throw new PageActionPreconditionError('The Safari touch deadline passed before dispatch.');
+    const scopedRequest = { ...request, deadline };
+    const { bundleId, verify } = await this.nativePage(scopedRequest, false);
+    const cleanup: Array<() => Promise<unknown>> = [];
+    try {
+      for (const target of targets) {
+        const scoped = { ...scopedRequest, data: { tabId, ...(target.frameId ? { frameId: target.frameId } : {}) } };
+        const evaluate = this.evaluate(scoped);
+        const expression = target.ref
+          ? `(key, capture, index, marker, time) => (${runOnSafariRef.toString()})(key, capture, index, (${markSafariInputTarget.toString()}), marker, time)`
+          : `(selector, marker, time) => (${markSafariInputTarget.toString()})(document.querySelector(selector), marker, time)`;
+        const args = target.ref ? [this.key, target.ref.captureId, target.ref.index] : [target.selector];
+        cleanup.push(() => evaluate(removeSafariInputTarget.toString(), [target.marker], Date.now() + 1500));
+        const { result } = await evaluate<ReturnType<typeof markSafariInputTarget>>(expression,
+          [...args, target.marker, Math.max(1, deadline - Date.now() + 1500)]);
+        if (!result?.marked)
+          throw new PageActionPreconditionError(result?.error ?? 'Safari could not mark the selected control for native touch.');
+      }
+      const markers = targets.length === 1 ? [targets[0].marker] as const : [targets[0].marker, targets[1].marker] as const;
+      await dispatch(bundleId, { kind: 'touch', markers, duration }, verify, deadline);
+    } finally {
+      await Promise.allSettled(cleanup.map(restore => restore()));
+    }
+  }
+
   private async drag(request: Request, data: PageDragParams): Promise<unknown> {
     const input = checkPageActionPrecondition(() => resolvePageDragInput(data));
+    if (input.dragMode === 'touch' && this.nativeDispatch) {
+      if (typeof input.from !== 'string' || typeof input.to !== 'string')
+        throw new PageActionPreconditionError('Trusted iOS drags require two CSS selectors or snapshot refs.');
+      await this.nativeTouch(request, [input.from, input.to], Math.max(100, Math.min(2000, input.durationMs)));
+      return { dragged: true, dispatchMode: 'touch', pointerType: 'touch' };
+    }
     if (input.dragMode !== 'auto' && input.dragMode !== 'dom') {
-      throw new PageActionPreconditionError('page_drag: iOS Web Inspector only provides DOM input. Use dragMode auto or dom.');
+      throw new PageActionPreconditionError('page_drag: iOS Web Inspector only provides DOM input. Use dragMode auto or dom, or send the gesture on the iPhone native target.');
     }
     const frameIds = [input.from, input.to].filter(endpoint => typeof endpoint === 'string' && endpoint.startsWith('@e'))
       .map(endpoint => this.ref(data.tabId, endpoint as string).frameId);
@@ -335,8 +484,24 @@ export class SafariActions {
 
   private async click(request: Request, data: PageClickParams): Promise<unknown> {
     const { tabId, selector, text, role, exact, scope, point, frameId, coordinateSpace, clickMode = 'auto' } = data;
+    const native = this.nativeRef(tabId, selector);
+    if (native && this.nativeAccess) {
+      if (!['auto', 'touch'].includes(clickMode) || text !== undefined || frameId !== undefined ||
+          point !== undefined || scope !== undefined || role !== undefined || exact !== undefined || coordinateSpace !== undefined)
+        throw new PageActionPreconditionError('Click the native iOS control by its snapshot ref with clickMode auto or touch.');
+      this.nativeRefs.delete(tabId);
+      return this.nativeAccess(native.bundleId, request.deadline, target =>
+        target.hostedClick(native.bundleId, native.ref, request.deadline));
+    }
+    if (clickMode === 'touch' && this.nativeDispatch) {
+      if (typeof selector !== 'string' || !selector || text !== undefined || point !== undefined || scope !== undefined ||
+          role !== undefined || exact !== undefined || coordinateSpace !== undefined)
+        throw new PageActionPreconditionError('Trusted iOS clicks require one CSS selector or snapshot ref.');
+      await this.nativeTouch(request, [selector], 55, frameId);
+      return { clicked: true, dispatchMode: 'touch', target: selector };
+    }
     if (clickMode !== 'auto' && clickMode !== 'dom') {
-      throw new Error('page_click: iOS Web Inspector only provides DOM input. Use clickMode auto or dom.');
+      throw new PageActionPreconditionError('page_click: iOS Web Inspector only provides DOM input. Use clickMode auto or dom, or select the control on the iPhone native target.');
     }
     const refSelector = typeof selector === 'string' && selector.startsWith('@e');
     if (!refSelector && typeof text !== 'string') {
@@ -385,12 +550,160 @@ export class SafariActions {
     );
   }
 
+  private async pickLocalDownload(request: Request, handoff: SafariDownloadHandoff, deadline: number) {
+    const openPicker = this.systemDownloads?.picker;
+    const filename = safariSystemFilename(handoff);
+    const expectedBytes = handoff.attachment.expectedBytes ?? null;
+    if (!openPicker || !filename || Date.now() >= deadline || (expectedBytes !== null && expectedBytes > safariSystemDownloadLimit))
+      throw handoff;
+
+    const { picker, page } = await (async () => {
+      const picker = await this.tabs.openLocalPicker(request, deadline);
+      return { picker, page: await openPicker(picker.targetId, picker.url, deadline) };
+    })().catch(cause => {
+      throw new PageActionDispatchUncertainError('Safari saved the download but could not open a separate file picker tab.', { cause });
+    });
+    const key = `mearl.local-file.${randomUUID()}`;
+    try {
+      const ready = await page.evaluate<boolean>(showSafariLocalFilePicker.toString(), [picker.url, key, filename]);
+      if (!ready)
+        throw new PageActionDispatchUncertainError('Safari could not verify that the file picker tab was isolated. Check Downloads on the device.', { cause: handoff });
+      while (Date.now() < deadline) {
+        const result: SafariLocalSelection = await page.evaluate<SafariLocalSelection>(
+          inspectSafariLocalSelection.toString(), [picker.url, key, filename, expectedBytes, safariSystemDownloadLimit]);
+        if (!result || result.changed || result.cancelled)
+          throw new PageActionDispatchUncertainError('The Safari file selection closed. The original download remains on the device.', { cause: handoff });
+        if (result.name === filename && typeof result.size === 'number') {
+          return await this.downloads.storeSelection(filename, result.size, async (offset, length) => {
+            return page.evaluate<string | undefined>(readSafariLocalSlice.toString(),
+              [picker.url, key, offset, length], true);
+          }, handoff, deadline);
+        }
+        await delay(Math.min(400, Math.max(1, deadline - Date.now())));
+      }
+      throw new PageActionDispatchUncertainError('The Safari file picker timed out. The original download remains on the device.', { cause: handoff });
+    } finally {
+      await page.close().catch(() => {});
+    }
+  }
+
+  private async download(request: Request) {
+    const input = readSafariDownloadRequest(request.data as unknown as PageDownloadParams, request.deadline);
+    const tabId = request.data.tabId as number;
+    if (input.selector) {
+      const ref = input.selector.startsWith('@e') ? this.ref(tabId, input.selector) : undefined;
+      if (ref?.frameId && input.frameId && ref.frameId !== input.frameId)
+        throw new PageActionPreconditionError('The Safari download ref belongs to another frame.');
+      const scoped = { ...request, deadline: input.deadline,
+        data: { tabId, ...(ref?.frameId || input.frameId ? { frameId: ref?.frameId ?? input.frameId! } : {}) } };
+      const evaluate = this.evaluate(scoped);
+      const expression = ref
+        ? `(key, id, index, expected) => (${runOnSafariRef.toString()})(key, id, index, (${resolveSafariDownload.toString()}), expected)`
+        : `(selector, expected) => (${resolveSafariDownload.toString()})(document.querySelector(selector), expected)`;
+      const { result: link } = await evaluate<ReturnType<typeof resolveSafariDownload>>(expression,
+        ref ? [this.key, ref.captureId, ref.index, input.expected] : [input.selector, input.expected]);
+      if (link?.error) throw new PageActionPreconditionError(link.error);
+      if (link?.url) {
+        const remaining = input.deadline - Date.now();
+        if (remaining <= 0) throw new PageActionPreconditionError('The Safari download deadline passed before fetching.');
+        const { result } = await evaluate<Awaited<ReturnType<typeof readSafariDownload>>>(
+          readSafariDownload.toString(), [{ url: link.url, name: link.name, requiresAttachment: link.requiresAttachment }, input.limit, remaining]);
+        if (!result) throw new Error('Safari did not return the download content.');
+        return this.downloads.store(result, link.url);
+      }
+    }
+    const targetId = this.captureDownload && await this.tabs.targetId(request);
+    if (!targetId || !this.captureDownload)
+      throw new PageActionPreconditionError('This Safari connection needs a direct same-origin link to return a file.');
+    const click = { ...request, action: 'page_click' as const, deadline: input.deadline,
+      data: { ...(input.trigger as JsonObject), tabId } };
+    const directory = await prepareSafariSyncDirectory(this.systemDownloads?.directory);
+    const captureDeadline = this.systemDownloads?.picker && input.expected && !directory
+      ? Math.min(input.deadline, Date.now() + 12_000)
+      : input.deadline;
+    try {
+      const { file, action } = await this.captureDownload(targetId, input.expected ?? undefined, captureDeadline,
+        () => this.click(click, { ...input.trigger, tabId }));
+      return this.downloads.store({ base64: file.bytes.toString('base64'), bytes: file.bytes.length,
+        disposition: file.disposition }, file.url, action);
+    } catch (error) {
+      if (this.systemDownloads?.picker && input.expected && /^https?:\/\//i.test(input.expected) &&
+          error instanceof SafariDownloadUnobserved && error.action !== undefined && Date.now() < input.deadline) {
+        const selection = new SafariDownloadHandoff(error.message, { url: input.expected, disposition: '' });
+        selection.action = error.action;
+        return this.pickLocalDownload(request, selection, input.deadline);
+      }
+      if (!(error instanceof SafariDownloadHandoff)) throw error;
+      if (directory) {
+        try { return await this.downloads.storeSynced(directory, error, input.deadline); }
+        catch (syncError) {
+          if (syncError !== error || !this.systemDownloads?.picker || Date.now() >= input.deadline) throw syncError;
+        }
+      }
+      if (this.systemDownloads?.picker) return this.pickLocalDownload(request, error, input.deadline);
+      throw error;
+    }
+  }
+
+  dispose() { return this.downloads.dispose(); }
+
+  invalidate() {
+    this.refs.clear();
+    this.nativeRefs.clear();
+    this.lastVisibleTab = undefined;
+  }
+
   async invoke(request: Request): Promise<unknown> {
     const data = request.data ?? {};
     switch (request.action) {
-      case 'tab_list': return this.tabs.list(request);
+      case 'tab_list': {
+        const listing = await this.tabs.list(request);
+        if (Array.isArray(listing.tabs)) {
+          const ids = new Set(listing.tabs.map(tab => tab.tabId));
+          for (const tabId of this.refs.keys()) if (!ids.has(tabId)) this.refs.delete(tabId);
+          for (const tabId of this.nativeRefs.keys()) if (!ids.has(tabId)) this.nativeRefs.delete(tabId);
+          if (this.lastVisibleTab !== undefined && !ids.has(this.lastVisibleTab)) this.lastVisibleTab = undefined;
+          for (const tabId of this.timezones) if (!ids.has(tabId)) this.timezones.delete(tabId);
+        }
+        return listing;
+      }
+      case 'browser_release':
+        this.invalidate();
+        await this.headerRules?.clear();
+        await Promise.allSettled([...this.timezones].map(async tabId => {
+          await this.connection.invoke({ ...request, action: 'set_timezone', data: { tabId, timezone: '' } });
+          this.timezones.delete(tabId);
+        }));
+        break;
+      case 'set_rule':
+        if (this.headerRules) {
+          const targetId = data.enabled !== false && typeof data.tabId === 'number' ? await this.tabs.targetId(request) : undefined;
+          if (data.enabled !== false && typeof data.tabId === 'number' && !targetId)
+            throw new PageActionPreconditionError('The Safari tab is no longer attached. Run tab_list again.');
+          return this.headerRules.set(data as unknown as SetRuleParams, targetId, request.deadline);
+        }
+        break;
+      case 'get_rules':
+        if (this.headerRules) return this.headerRules.list();
+        break;
+      case 'set_timezone': {
+        const result = await this.connection.invoke(request);
+        if (typeof data.tabId === 'number' && typeof data.timezone === 'string') {
+          if (data.timezone.trim()) this.timezones.add(data.tabId);
+          else this.timezones.delete(data.tabId);
+        }
+        return result;
+      }
       case 'tab_open': return this.tabs.open(request);
-      case 'tab_close': return this.tabs.close(request);
+      case 'tab_close': {
+        const result = await this.tabs.close(request);
+        this.refs.delete(data.tabId as number);
+        this.nativeRefs.delete(data.tabId as number);
+        if (this.lastVisibleTab === data.tabId) this.lastVisibleTab = undefined;
+        this.timezones.delete(data.tabId as number);
+        return result;
+      }
+      case 'page_download': return this.download(request);
       case 'page_upload': return this.upload({ ...request, action: 'page_upload' });
       case 'page_hover': return this.hover({ ...request, action: 'page_hover' });
       case 'get_cookie':
@@ -400,11 +713,16 @@ export class SafariActions {
       case 'page_click': return this.click(request, data as unknown as PageClickParams);
       case 'page_drag': return this.drag(request, data as unknown as PageDragParams);
       case 'page_press': {
+        if (data.pressMode === 'keyboard' && this.nativeDispatch && data.dialogId === undefined && data.promptText === undefined) {
+          const { bundleId, verify } = await this.nativePage(request, true);
+          await this.nativeDispatch(bundleId, { kind: 'keyboard', key: data.key, modifiers: data.modifiers }, verify, request.deadline);
+          return { pressed: true, dispatchMode: 'keyboard' };
+        }
         if (data.pressMode !== undefined && data.pressMode !== 'auto' && data.pressMode !== 'dom') {
-          throw new Error('page_press: iOS Web Inspector only provides DOM input. Use pressMode auto or dom.');
+          throw new PageActionPreconditionError('page_press: iOS Web Inspector only provides DOM input. Use pressMode auto or dom, or send the key on the iPhone native target.');
         }
         if (data.dialogId !== undefined) {
-          throw new Error('page_press: iOS Web Inspector cannot control native browser dialogs. Dismiss the dialog on the phone.');
+          throw new PageActionPreconditionError('page_press: iOS Web Inspector cannot control native browser dialogs. Switch to the iPhone native target to handle the dialog.');
         }
         return this.connection.invoke({ ...request, data: { ...data, pressMode: 'dom' } });
       }
@@ -412,6 +730,12 @@ export class SafariActions {
         if (typeof data.selector !== 'string' || !data.selector.startsWith('@e')) break;
         const { selector, tabId, text, clearFirst = true } = data as unknown as PageTypeParams;
         if (typeof text !== 'string') throw new Error('page_type: text must be a string');
+        const native = this.nativeRef(tabId, selector);
+        if (native && this.nativeAccess) {
+          this.nativeRefs.delete(tabId);
+          return this.nativeAccess(native.bundleId, request.deadline, target =>
+            target.hostedType(native.bundleId, native.ref, text, clearFirst, request.deadline));
+        }
         return this.onRef<{ typed: boolean; tag: string; error?: string }>(
           { ...request, action: 'page_type' }, this.key, this.ref(tabId, selector),
           `(node, text, clear) => (${typeIntoElement.toString()})(node, text, clear)`,
@@ -437,6 +761,8 @@ export class SafariActions {
         const tabId = data.tabId as number;
         if (this.historyInProgress.has(tabId)) throw new Error('page_navigate: Safari history traversal is already in progress.');
         this.refs.delete(tabId);
+        this.nativeRefs.delete(tabId);
+        if (this.lastVisibleTab === tabId) this.lastVisibleTab = undefined;
         if (input.mode === 'history') {
           this.historyInProgress.add(tabId);
           try {

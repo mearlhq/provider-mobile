@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { selectMatchingTab, type TabOpenParams } from '@mearl/browser-core';
 import type { SafariBridge } from './safari-bridge.js';
@@ -48,6 +49,15 @@ export class SafariTabs {
     };
   }
 
+  async targetId(request: Request) {
+    if (!this.bridge) return undefined;
+    const identity = await this.connection.invoke({
+      ...request, action: 'page_eval',
+      data: { tabId: request.data?.tabId, expression: this.bridge.identifyExpression, observe: false },
+    }) as { result?: string };
+    return typeof identity?.result === 'string' && identity.result ? identity.result : undefined;
+  }
+
   async open(request: Request): Promise<unknown> {
     if (this.opening) throw new Error('tab_open: A Safari tab is already being opened.');
     const data = (request.data ?? {}) as unknown as TabOpenParams & { __mearlBlockedTabIds?: number[] };
@@ -75,28 +85,62 @@ export class SafariTabs {
       }
       const source = data.openerTabId === undefined ? candidates[0] : candidates.find(tab => tab.tabId === data.openerTabId);
       if (!source || !this.bridge) throw new Error(`tab_open: An inspectable Safari opener is required. ${openPageHint}`);
-      const before = new Set(initial.tabs.map(tab => tab.tabId));
-      await this.connection.invoke({
-        ...request, action: 'page_eval',
-        data: {
-          tabId: source.tabId, observe: false,
-          expression: this.bridge.gestureExpression(`(() => { window.open(${JSON.stringify(url.href)}, '_blank', 'noopener,noreferrer'); return true; })()`),
-        },
-      });
-      while (Date.now() < deadline) {
-        const { tabs } = await this.list(request);
-        const opened = tabs.filter(tab => !before.has(tab.tabId) && tab.bundleId === safariBundle && tab.url === url.href);
-        if (opened.length > 1) throw new Error('tab_open: More than one new Safari tab matched the URL. Check tab_list.');
-        if (opened.length === 1) {
-          this.created.add(opened[0].tabId);
-          return { ...opened[0], opened: true, reused: false };
-        }
-        await delay(120);
-      }
-      throw new Error('tab_open: Safari did not confirm a new tab for this URL. Check tab_list before retrying.');
+      const opened = await this.openFrom(request, source.tabId, url.href, initial.tabs, deadline);
+      this.created.add(opened.tabId);
+      return { ...opened, opened: true, reused: false };
     } finally {
       this.opening = false;
     }
+  }
+
+  private async openFrom(request: Request, sourceId: number, url: string, initial: ListedTab[], deadline: number) {
+    const bridge = this.bridge;
+    if (!bridge) throw new Error('An inspectable Safari page is required.');
+    const before = new Set(initial.map(tab => tab.tabId));
+    await this.connection.invoke({
+      ...request, deadline, action: 'page_eval',
+      data: {
+        tabId: sourceId, observe: false,
+        expression: bridge.gestureExpression(`(() => { window.open(${JSON.stringify(url)}, '_blank', 'noopener,noreferrer'); return true; })()`),
+      },
+    });
+    while (Date.now() < deadline) {
+      const { tabs } = await this.list({ ...request, deadline });
+      const added = tabs.filter(tab => !before.has(tab.tabId) && tab.bundleId === safariBundle && tab.url === url);
+      if (added.length > 1) throw new Error('tab_open: More than one new Safari tab matched the URL. Check tab_list.');
+      if (added.length === 1) return added[0];
+      await delay(120);
+    }
+    throw new Error('tab_open: Safari did not confirm a new tab for this URL. Check tab_list before retrying.');
+  }
+
+  async openLocalPicker(request: Request, deadline: number) {
+    const bridge = this.bridge;
+    if (!bridge || this.opening) throw new Error('Safari cannot open a local download picker right now.');
+    this.opening = true;
+    const url = `about:blank#mearl-file-${randomUUID()}`;
+    try {
+      const { tabs } = await this.list({ ...request, deadline });
+      const source = tabs.find(tab => tab.tabId === request.data?.tabId && tab.bundleId === safariBundle);
+      if (!source) throw new Error('Local download selection requires the original Safari tab.');
+      const rawBefore = new Set((await bridge.listTargets()).map(target => target.id));
+      const openDeadline = Math.min(deadline, Date.now() + 6000);
+      await this.connection.invoke({
+        ...request, deadline: openDeadline, action: 'page_eval', data: {
+          tabId: source.tabId, observe: false,
+          expression: bridge.gestureExpression(`(() => { window.open(${JSON.stringify(url)}, '_blank', 'noopener,noreferrer'); return true; })()`),
+        },
+      });
+      // Native Host deliberately omits blank pages from ordinary tab_list.
+      while (Date.now() < openDeadline) {
+        const targets = (await bridge.listTargets()).filter(target => !rawBefore.has(target.id) &&
+          target.url === url && target.application?.bundle === safariBundle);
+        if (targets.length === 1) return { targetId: targets[0].id, url };
+        if (targets.length > 1) break;
+        await delay(120);
+      }
+      throw new Error('Safari did not expose a unique blank picker tab.');
+    } finally { this.opening = false; }
   }
 
   async close(request: Request): Promise<unknown> {

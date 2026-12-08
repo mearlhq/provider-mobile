@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { executable, runCommand, type Phone, type Platform } from './devices.js';
 import type { ProviderActionContext } from '@mearl/provider';
 import { requestMobileHost } from './host-socket.js';
-import { openIosWebCdp } from './ios/web-cdp.js';
+import type { SafariCaptureDownload } from './ios/download-capture.js';
+import { openIosWebCdp, type OpenSafariPickerSession, type SafariHeaderRuleControl } from './ios/web-cdp.js';
 import { openSafariBridge, type SafariBridge } from './safari-bridge.js';
 import { openAndroidWebViewBridge, readAndroidWebViewPages } from './android-webview-bridge.js';
 
@@ -22,6 +23,9 @@ export interface DebugLink extends Tunnel {
   endpoint: string;
   upstreamEndpoint?: string;
   safari?: SafariBridge;
+  captureDownload?: SafariCaptureDownload;
+  openPickerPage?: OpenSafariPickerSession;
+  headerRules?: SafariHeaderRuleControl;
   launchSafari?: (signal: AbortSignal) => Promise<void>;
   webviewPages?: boolean;
 }

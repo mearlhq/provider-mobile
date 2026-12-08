@@ -25,7 +25,8 @@ function fixture() {
   const closeMedia = vi.fn(async () => {});
   const commandV = vi.fn(async () => {});
   const closeKeyboard = vi.fn(async () => {});
-  const keyboard = vi.fn(async () => ({ commandV, close: closeKeyboard }));
+  const press = vi.fn(async (_usage: number, _modifiers?: number[]) => {});
+  const keyboard = vi.fn(async () => ({ commandV, press, close: closeKeyboard }));
   const touch = vi.fn(async () => ({ gesture, keyboard, close: closeMedia }));
   const paste = vi.fn(async (_text: string, _signal: AbortSignal, send: () => Promise<void>) => send());
   const screenshot = vi.fn(async () => {
@@ -39,14 +40,18 @@ function fixture() {
   const locked = vi.fn(async () => false);
   vi.spyOn(IosDevice, 'open').mockResolvedValue({ ax: { snapshot, close: vi.fn() }, apps: { launch, terminate, screenshot },
     appProcesses, touch, paste, close, locked, canScreenshot: true, canType: true } as unknown as IosDevice);
-  return { screen, snapshot, launch, terminate, appProcesses, gesture, closeMedia, locked, commandV, closeKeyboard };
+  return { screen, snapshot, launch, terminate, appProcesses, gesture, closeMedia, locked, commandV, press, closeKeyboard };
 }
 
 const signal = () => new AbortController().signal;
 
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it('reveals the Developer Mode switch before asking for a manual enable', async () => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
   const revealDeveloperMode = vi.fn(async () => true);
   const close = vi.fn();
   vi.spyOn(Lockdown, 'open').mockResolvedValue({
@@ -219,5 +224,69 @@ it('does not terminate an owned App while another App is in the foreground', asy
     snapshot.mockResolvedValue({ ...screen, apps: [foreground, app], nodes: [foreground, app] });
     await expect(target.close()).rejects.toThrow('to the foreground');
     expect(terminate).not.toHaveBeenCalled();
+  } finally { await target.dispose(); }
+});
+
+
+it('replaces a field selected by snapshot ref and dispatches a real keyboard report', async () => {
+  const { screen, snapshot, press, commandV } = fixture();
+  const original = { ...field, value: 'old' };
+  snapshot.mockResolvedValue({ ...screen, nodes: [app, original] });
+  commandV.mockImplementationOnce(async () => {
+    snapshot.mockResolvedValue({ ...screen, nodes: [app, { ...original, value: text }] });
+  });
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    const result = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    const selector = result.snapshot.match(/(@e\d+) \[searchbox "Search"/)?.[1];
+    expect(selector).toBeDefined();
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_type', data: { tabId: 1, selector, text, clearFirst: true } }))
+      .resolves.toEqual({ typed: true, textLength: 3 });
+    expect(press).toHaveBeenCalledExactlyOnceWith(4, [0xe3]);
+    expect(press).toHaveBeenCalledBefore(commandV);
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_press', data: { tabId: 1, key: 'Enter' } }))
+      .resolves.toEqual({ pressed: true });
+    expect(press).toHaveBeenLastCalledWith(0x28, []);
+  } finally { await target.dispose(); }
+});
+
+
+it('gates hosted touch on the exact marked accessibility control of the foreground bundle', async () => {
+  const { screen, snapshot, appProcesses, gesture } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  const marker = 'Mearl touch test';
+  const verify = vi.fn(async () => {});
+  appProcesses.mockResolvedValue([{ pid: app.pid }]);
+  try {
+    snapshot.mockResolvedValue({ ...screen, nodes: [app, { ...button, label: marker }, { ...button, id: '914:2', label: marker }] });
+    await expect(target.hostedInput(appId, { kind: 'touch', markers: [marker], duration: 55 }, verify))
+      .rejects.toThrow('no unique visible control');
+    expect(gesture).not.toHaveBeenCalled();
+    const webContent = { ...button, id: '915:1', pid: 915, label: marker };
+    const unrelated = { ...button, id: '21:1', pid: 21, parent: undefined, label: marker };
+    snapshot.mockResolvedValue({ ...screen, nodes: [app, webContent, unrelated] });
+    await target.hostedInput(appId, { kind: 'touch', markers: [marker], duration: 55 }, verify);
+    expect(verify).toHaveBeenCalledBefore(gesture);
+    expect(gesture).toHaveBeenCalledExactlyOnceWith({ x: 17, y: 22 }, { x: 17, y: 22 }, expect.anything(), 55, expect.any(AbortSignal));
+  } finally { await target.dispose(); }
+});
+
+
+it('scopes a hosted snapshot to its foreground app and rejects reused native control identities', async () => {
+  const { screen, snapshot, appProcesses, gesture } = fixture();
+  const foreign = { ...button, id: '21:1', pid: 21, parent: undefined, label: 'Different App' };
+  appProcesses.mockResolvedValue([{ pid: app.pid }]);
+  snapshot.mockResolvedValue({ ...screen, nodes: [app, button, foreign] });
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    const { result, refs } = await target.hostedSnapshot(appId, {}, () => '@e500');
+    expect(result.snapshot).toContain('@e500 [button "Show options"]');
+    expect(result.snapshot).not.toContain('Different App');
+    const ref = refs.get('@e500')!;
+    snapshot.mockResolvedValue({ ...screen, nodes: [app, { ...button, id: '914:other' }] });
+    await expect(target.hostedClick(appId, ref)).rejects.toThrow('changed or is not tappable');
+    expect(gesture).not.toHaveBeenCalled();
+    snapshot.mockResolvedValue({ ...screen, apps: [{ ...app, pid: 21 }], nodes: [foreign] });
+    await expect(target.hostedSnapshot(appId, {}, () => '@e500')).rejects.toThrow('foreground');
   } finally { await target.dispose(); }
 });

@@ -9,17 +9,20 @@ importers:
   .:
     dependencies:
       '@mearl/browser-core':
-        specifier: 3.3.0
-        version: 3.3.0
+        specifier: 3.5.0
+        version: 3.5.0
       '@mearl/client':
-        specifier: 3.3.0
-        version: 3.3.0
+        specifier: 3.5.0
+        version: 3.5.0
       '@mearl/native-host':
-        specifier: 3.3.0
-        version: 3.3.0
+        specifier: 3.5.0
+        version: 3.5.0
       '@mearl/provider':
-        specifier: 3.3.0
-        version: 3.3.0
+        specifier: 3.5.0
+        version: 3.5.0
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0
       ws:
         specifier: 8.23.1
         version: 8.23.1
@@ -45,47 +48,47 @@ packages:
   '@jridgewell/sourcemap-codec@1.6.0':
     resolution: {integrity: sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw==}
 
-  '@mearl/agent-runtime@3.3.0':
-    resolution: {integrity: sha512-s6+EKJRwLMV86nJmJSCbbWG/3MKKY4tvCQijd5V2qBtnTSCwTg35PvzLib+zIHv7+5gwd5eyXpmmsdBMQH9YxQ==}
+  '@mearl/agent-runtime@3.5.0':
+    resolution: {integrity: sha512-mstFaWWqLzRmp2veKmvSkY4wXCgTXhjtiamzHbOX0+FTvCzVdD82e4VDKGU2ro66k3GE54jJ8mUDoqijCRTA4g==}
     engines: {node: '>=20.18.0'}
 
-  '@mearl/app-profiles@3.3.0':
-    resolution: {integrity: sha512-cx8I3VbW5J6pDRvb0L2hA7DSX1KomYiQPNTgBDt5aNSh2x4pqIG6i2jnOX7kjrBO1/QXrA8NEdJ/DUwG25Ezkw==}
+  '@mearl/app-profiles@3.5.0':
+    resolution: {integrity: sha512-gjNdYKkiCCZrqUsQOH6fA8P6BE+SrnxMN34u/05rb4rq05VpqJzXgjkDtNKHOHuJ9cuszSnepMsArippYJj3AA==}
 
-  '@mearl/browser-core@3.3.0':
-    resolution: {integrity: sha512-Td/gpD90bM1g43NiunEVCH9nGMlDlJKX9cKwuEGGiMcxue+i93BGQVlOxkIK2Xe2VkgSiKpWeekM5Rbc1NqruQ==}
+  '@mearl/browser-core@3.5.0':
+    resolution: {integrity: sha512-65xuZWP6lmte/gjdrA/zwSEGqMd8c2yaS3s0gc6scBMQjGQM4N1892WOpssNKxVdHUboPgw5KbbaOggfJpiRQg==}
 
-  '@mearl/client@3.3.0':
-    resolution: {integrity: sha512-oEJsW4YRYc1H7aykkssku7UGfqNN0wlyKnTcusOmbYU4GgfJ2rv83DojPJQYk6Aalhy7W4/KkIehUIwjGEBDtg==}
-    engines: {node: '>=20.18.0'}
-    hasBin: true
-
-  '@mearl/cloud-types@3.3.0':
-    resolution: {integrity: sha512-kMS/zIZksAosVTop25VInIjKhl/D1JER4FrDOleiE+FowgWVdvhvVT8TXNXZ/LoJgTkiwTD3o3vlJbprkavcCA==}
-    engines: {node: '>=20.18.0'}
-
-  '@mearl/daemon-core@3.3.0':
-    resolution: {integrity: sha512-UygmcmF5U6opPiuEOPrI63giPnfMjkgg3vJc5HB5u83cT/tchm+DDE/K/rLJoLaO1zmhrHZTFrqYAI6TZ0sKXA==}
-    engines: {node: '>=20.18.0'}
-
-  '@mearl/native-host@3.3.0':
-    resolution: {integrity: sha512-jauIO4B9I+6N6hwS+E+1jmRAlUpr9JJsSFttS1wlo2pNDMaZDUVSN8Fmt11ParWCgmm/TquUQkQEjoSjDP3NRg==}
+  '@mearl/client@3.5.0':
+    resolution: {integrity: sha512-/GrYkbltc3KTQf7aaZqSQAurtZtL8XBhQVTgXidxG2HYjZIWOt7Q0yfaINuCogDtHaMB+IAzDlTGthMpSol+pg==}
     engines: {node: '>=20.18.0'}
     hasBin: true
 
-  '@mearl/plugin-tracking@3.3.0':
-    resolution: {integrity: sha512-6xp/nQN33vpSYtyAV5ff3jE9ZivRJ0R6m6CTX4YoAOLymoaXb0YLz7BqxyPKU2rO4+BrZZ4bCdccXWsJkUfHFQ==}
+  '@mearl/cloud-types@3.5.0':
+    resolution: {integrity: sha512-biCibx//wjNHPJTSP3TBKTmYDs3tzALVAlKLYE5y3a+bTJrWB8awvB+b3scN+/7yZQjXnIGVHEESKu7r73uXrg==}
     engines: {node: '>=20.18.0'}
 
-  '@mearl/preset@3.3.0':
-    resolution: {integrity: sha512-ZVhagEG5wtOPSePaVFlnou+urc2w2ZNdIh2OpZL7EurZY7JTFwFV6XvAUY0geny6WrpoxJ9BIJSG25EGe/MCqA==}
-
-  '@mearl/provider@3.3.0':
-    resolution: {integrity: sha512-Zbm1WWm1yJQlFVRdxL9xTq04S4YIWHbCnKSMkNbfo8haok8vJkTp6AaMFkwhxqQ5q7CRfu12SR+uDRFnd5vg1Q==}
+  '@mearl/daemon-core@3.5.0':
+    resolution: {integrity: sha512-kF4dFS5ifYBDjMXKqbxPsVrKdyvXRqvmIL7atDTqMgQ+r6AQSl4MEg0iTPas6n0L56AZK+1oICYBLZzNnA2Hhg==}
     engines: {node: '>=20.18.0'}
 
-  '@mearl/setup@3.3.0':
-    resolution: {integrity: sha512-iDftf1HgnUtjImlVrgPquRaAkaUrr3X37h3ZTeFxs9mbzt4qz/57YQ7sYAyNR6uKwxtMemixSlE9eFVV0l6wWw==}
+  '@mearl/native-host@3.5.0':
+    resolution: {integrity: sha512-R4yJ695eix+IzwiaCh5TW8cVEhMPirQunJOE5UinCiP3lD1PJdZwB9kB5QziyfGPNIM6jIOVJImvCVTBPSNhZw==}
+    engines: {node: '>=20.18.0'}
+    hasBin: true
+
+  '@mearl/plugin-tracking@3.5.0':
+    resolution: {integrity: sha512-xTAkY//gexJhgGWzt8qy+uR4M3IMlVV2xwvPYZKsETcvfC6i71l7I8jbLBKP33+icVm5JWjWUT1SjrpA/MNSmg==}
+    engines: {node: '>=20.18.0'}
+
+  '@mearl/preset@3.5.0':
+    resolution: {integrity: sha512-2/xTrHTCGgJLlSJjJ7HDEmUt76zAF2++BzgJQU+aUzeAb3hNVQt+NGJ1YEMRaXM4GoZ1zFU8jIBsFzKsnTat5w==}
+
+  '@mearl/provider@3.5.0':
+    resolution: {integrity: sha512-zFjlO8K+7Vr4Q6d7M9KkPMECQh3FJ22FF0KIZlNNbbRW/yY+F7N8AtA7Ssara2SUP3k70qqd36AJKhVVOs76+g==}
+    engines: {node: '>=20.18.0'}
+
+  '@mearl/setup@3.5.0':
+    resolution: {integrity: sha512-uv9Is18RpzKmLR7QTiVdT1DCJtBjgBRT/C6FYOkiiyo5KxPUtkEieZumJXZv8JD0PH+VI1kztzToBX2eLVSDnA==}
     engines: {node: '>=20.18.0'}
     hasBin: true
 
@@ -420,6 +423,10 @@ packages:
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
 
+  saxes@6.0.0:
+    resolution: {integrity: sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA==}
+    engines: {node: '>=v12.22.7'}
+
   semver@7.8.6:
     resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
@@ -580,28 +587,31 @@ packages:
       utf-8-validate:
         optional: true
 
+  xmlchars@2.2.0:
+    resolution: {integrity: sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==}
+
 snapshots:
 
   '@jridgewell/sourcemap-codec@1.6.0': {}
 
-  '@mearl/agent-runtime@3.3.0':
+  '@mearl/agent-runtime@3.5.0':
     dependencies:
-      '@mearl/browser-core': 3.3.0
-      '@mearl/daemon-core': 3.3.0
+      '@mearl/browser-core': 3.5.0
+      '@mearl/daemon-core': 3.5.0
 
-  '@mearl/app-profiles@3.3.0':
+  '@mearl/app-profiles@3.5.0':
     dependencies:
-      '@mearl/browser-core': 3.3.0
+      '@mearl/browser-core': 3.5.0
 
-  '@mearl/browser-core@3.3.0': {}
+  '@mearl/browser-core@3.5.0': {}
 
-  '@mearl/client@3.3.0':
+  '@mearl/client@3.5.0':
     dependencies:
-      '@mearl/agent-runtime': 3.3.0
-      '@mearl/browser-core': 3.3.0
-      '@mearl/cloud-types': 3.3.0
-      '@mearl/daemon-core': 3.3.0
-      '@mearl/provider': 3.3.0
+      '@mearl/agent-runtime': 3.5.0
+      '@mearl/browser-core': 3.5.0
+      '@mearl/cloud-types': 3.5.0
+      '@mearl/daemon-core': 3.5.0
+      '@mearl/provider': 3.5.0
       commander: 14.0.3
       fastest-levenshtein: 1.0.16
       ws: 8.23.1
@@ -609,23 +619,24 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@mearl/cloud-types@3.3.0': {}
+  '@mearl/cloud-types@3.5.0': {}
 
-  '@mearl/daemon-core@3.3.0':
+  '@mearl/daemon-core@3.5.0':
     dependencies:
-      '@mearl/preset': 3.3.0
+      '@mearl/preset': 3.5.0
 
-  '@mearl/native-host@3.3.0':
+  '@mearl/native-host@3.5.0':
     dependencies:
-      '@mearl/agent-runtime': 3.3.0
-      '@mearl/app-profiles': 3.3.0
-      '@mearl/browser-core': 3.3.0
-      '@mearl/client': 3.3.0
-      '@mearl/daemon-core': 3.3.0
-      '@mearl/plugin-tracking': 3.3.0
-      '@mearl/preset': 3.3.0
-      '@mearl/provider': 3.3.0
-      '@mearl/setup': 3.3.0
+      '@mearl/agent-runtime': 3.5.0
+      '@mearl/app-profiles': 3.5.0
+      '@mearl/browser-core': 3.5.0
+      '@mearl/client': 3.5.0
+      '@mearl/cloud-types': 3.5.0
+      '@mearl/daemon-core': 3.5.0
+      '@mearl/plugin-tracking': 3.5.0
+      '@mearl/preset': 3.5.0
+      '@mearl/provider': 3.5.0
+      '@mearl/setup': 3.5.0
       '@types/node': 24.19.4
       '@types/ws': 8.18.2
       semver: 7.8.6
@@ -636,26 +647,26 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@mearl/plugin-tracking@3.3.0':
+  '@mearl/plugin-tracking@3.5.0':
     dependencies:
-      '@mearl/browser-core': 3.3.0
+      '@mearl/browser-core': 3.5.0
 
-  '@mearl/preset@3.3.0':
+  '@mearl/preset@3.5.0':
     dependencies:
       semver: 7.8.6
 
-  '@mearl/provider@3.3.0':
+  '@mearl/provider@3.5.0':
     dependencies:
-      '@mearl/browser-core': 3.3.0
-      '@mearl/daemon-core': 3.3.0
+      '@mearl/browser-core': 3.5.0
+      '@mearl/daemon-core': 3.5.0
 
-  '@mearl/setup@3.3.0':
+  '@mearl/setup@3.5.0':
     dependencies:
-      '@mearl/browser-core': 3.3.0
-      '@mearl/client': 3.3.0
-      '@mearl/daemon-core': 3.3.0
-      '@mearl/preset': 3.3.0
-      '@mearl/provider': 3.3.0
+      '@mearl/browser-core': 3.5.0
+      '@mearl/client': 3.5.0
+      '@mearl/daemon-core': 3.5.0
+      '@mearl/preset': 3.5.0
+      '@mearl/provider': 3.5.0
       adm-zip: 0.6.1
       commander: 14.0.3
       semver: 7.8.6
@@ -922,6 +933,10 @@ snapshots:
       '@rolldown/binding-win32-arm64-msvc': 1.3.4
       '@rolldown/binding-win32-x64-msvc': 1.3.4
 
+  saxes@6.0.0:
+    dependencies:
+      xmlchars: 2.2.0
+
   semver@7.8.6: {}
 
   siginfo@2.0.0: {}
@@ -1007,3 +1022,5 @@ snapshots:
       stackback: 0.0.2
 
   ws@8.23.1: {}
+
+  xmlchars@2.2.0: {}

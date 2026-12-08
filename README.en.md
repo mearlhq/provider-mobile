@@ -2,13 +2,13 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-Open and debug Android Chrome and iOS Safari with Mearl. The phone keeps running the page with its existing signed-in state. Detaching leaves the browser and its tabs open.
+Control native Android and iOS apps, and debug Chrome, Safari and inspectable app WebViews. Web pages use the phone’s existing signed-in state. Detaching leaves the app, browser and tabs open.
 
 USB attachment, basic page interactions, opening and closing debug tabs, cookies, mocks, iframe and shadow DOM snapshots, and selecting upload files in Safari have been verified on a physical iPhone. Android WebViews and transfers have simulated coverage. Android hardware and both Wi-Fi paths still need physical-device verification.
 
 ## Installation and setup
 
-Use Mearl 3.3 or later. Install from npm:
+Requires Mearl 3.5.0 or later. Install from npm:
 
 ```sh
 npx @mearl/setup provider install @mearl/provider-mobile
@@ -23,7 +23,7 @@ If adb is installed in a custom location, set `MEARL_ANDROID_ADB` to its absolut
 
 ## Browser Manager
 
-Open **Browser Manager → New → Mobile browser** and choose Android Chrome, iOS Safari, or App WebView for the relevant platform. If exactly one device is ready, it is selected automatically. The list shows the connection type and flags Android devices awaiting authorization. Open the app's page on the phone before connecting to its WebView. When you finish debugging, choose **Detach** from the instance menu.
+Open **Browser Manager → New → Mobile browser** and choose Android Chrome, iOS Safari, an App WebView, or a native interface. If exactly one device is ready, it is selected automatically. The list shows the connection type and flags Android devices awaiting authorization. Open the app's page on the phone before connecting to its WebView. When you finish debugging, choose **Detach** from the instance menu.
 
 ## CLI and agents
 
@@ -41,9 +41,9 @@ mearl browser_manage --browser '<browserId>' --payload '{"operation":"detach"}'
 
 Select an enabled option in `discovery.launchForm.inputSchema.properties.deviceId.options` and pass its `value` as `deviceId`. When the discovery result includes `discovery.openOperation`, pass it as the `browser_manage` operation. For Android set both `variant` and `platform` to `android`. Omit `deviceId` if exactly one device on the selected platform is ready. Use the `tabId` returned by `tab_list` for page actions and run `mearl get_capabilities --browser '<browserId>'` to inspect the target's capabilities.
 
-For an Android App WebView, query the `android-webview` launch form and pass the selected `deviceId` in `launchForm.values`. Select a target from `inputSchema.properties.webview.options`, then pass `platform: "android"`, `deviceId`, and `webview` in `providerOptions`. The app must enable WebView debugging. `tab_list` reports the app identity when available.
+For an Android App WebView, query the `android-webview` form and pass the selected `deviceId` in `launchForm.values`. Select a target from `inputSchema.properties.webview.options`, then call `browser_manage attach` with `platform: "android"`, `deviceId`, and `webview` in `providerOptions`. The app must enable WebView debugging. `tab_list` reports the app identity when available.
 
-For an open iOS App WebView, choose the `ios-webview` launch form or pass `platform: "ios"` and `attachExisting: true` in `providerOptions` to keep the app in the foreground.
+For an open iOS App WebView, choose the `ios-webview` form or use `browser_manage attach` with `platform: "ios"` to keep the app in the foreground.
 
 If `tab_list` is empty, open a webpage on the phone and list tabs again. An empty Safari tab list includes a `hint` to unlock the iPhone, enable Web Inspector, and open a webpage. You can leave Developer Mode off when debugging ordinary Safari pages through Web Inspector.
 
@@ -60,41 +60,61 @@ Both platforms offer navigation, snapshots, clicks, drags, key presses, typing, 
 - Android supports Cookie access, response mocks, request-header rules, and page timezone overrides. Rules use the CDP `modifyHeaders` action. `send_request` runs on the Mearl host and can use the phone's Chrome cookies.
 - `page_upload` stages files over ADB and assigns the file input. On detach, the provider attempts to clean up staged files while the device is reachable. `page_download` requires Chrome to report a completed path in shared Android storage. Mearl retrieves a copy of the download.
 
+### Android App WebView
+
+Use the WebView’s `tabId` for cookies and host requests. Mocks, request-header rules, timezone overrides and file uploads use the app’s debugging context. Uploads stage files through ADB, and the app needs access to the staged path. The app owns WebView creation and system downloads.
+
 ### iOS Safari
 
 Web Inspector can attach to Safari and to App WebViews that enable inspection. `tab_open` uses an existing ordinary Safari page to open a foreground tab. `tab_close` closes tabs created by `tab_open` on the current connection. Open the first inspectable page on the phone.
 
 If a new tab redirects before Web Inspector first lists it, `tab_open` may time out. Check `tab_list` before retrying. Close any unconfirmed tab on the phone.
 
-Safari supports cookies, host HTTP requests, response mocks, and CDP request-header rules. Use `tabId` to select the Safari or App cookie store. `page_upload` selects files in a web file input, with a limit of 32 MiB per selection.
+Safari supports cookies, host HTTP requests, response mocks, and request-header rules. Use `tabId` to select the Safari or App cookie store. `set_rule` uses Mearl’s `modifyHeaders` filters and priorities for pages attached to the current Web Inspector connection. With multiple debug tabs, pass the foreground page’s `tabId` when installing a rule. `page_upload` selects files in a web file input, with a limit of 32 MiB per selection.
 
 While connected, the Provider requests that iOS stay out of system idle sleep and stops renewing the request on detach. iOS still manages Auto-Lock, so unlock the phone to resume debugging if the screen locks.
 
 - `page_snapshot` infers text and roles from the DOM. It includes open shadow roots and includes accessible iframe documents in `full` and `dom` modes. A snapshot ref points to the document that owns its element. Take a fresh snapshot after the page replaces an element. The Safari snapshot path does not provide a WebMCP catalog.
-- `page_click` accepts CSS selectors, text, `@eN`, and viewport coordinates. Web Inspector synthesizes input in the page, so use `clickMode: "auto"` or `"dom"`. Clicks that require a trusted mouse or touch event (`isTrusted`) are unavailable.
-- `page_drag` accepts CSS selectors, `@eN`, and viewport coordinates. Its `auto` and `dom` modes dispatch synthetic touch and pointer events. Complete gestures that require trusted input or native drag-and-drop on the phone.
-- `page_press` dispatches page keyboard events in `auto` and `dom` modes. Use the phone for trusted keyboard input or native dialogs.
+- `page_click` in `auto` or `dom` mode accepts CSS selectors, text, `@eN`, and viewport coordinates. Use `clickMode: "touch"` with a CSS selector or `@eN` to send a trusted tap to the selected foreground page.
+- `page_drag` in `auto` or `dom` mode sends synthetic events. Use `dragMode: "touch"` with two visible CSS targets or snapshot refs to send a native gesture.
+- `page_press` dispatches page keyboard events in `auto` and `dom` modes. Set `pressMode: "keyboard"` for trusted keys on the focused page. If Web Inspector is blocked by a native dialog and the tab's foreground app can be identified, request a `full` snapshot on the same browser ID and tab ID. Click or type into the native refs it returns. After a native action, take a new snapshot.
 - `page_hover` sends synthetic mouse events. Safari manages the native pointer state and CSS `:hover`.
 - `page_navigate` supports URL navigation, refresh, and `history: "back" | "forward"`. When Safari exposes the adjacent entry, the Provider verifies that entry. Otherwise, it calls the page’s History API and returns the URL and title after observing the traversal. If the result cannot be confirmed, check the current page before retrying.
 
-Tab recording is unavailable on both platforms. Safari also lacks system download transfer and timezone overrides. Run `get_capabilities` to see the actions exposed by the current connection.
+Trusted input requires a Mac USB connection that supports native iOS control. Touch verifies each selected control in the iPhone accessibility tree. Mearl restores the temporary accessibility labels after the action.
+
+`page_download` can return direct same-origin HTTP(S) attachments and same-origin Blob links. It can also click a download control and return an attachment body that Web Inspector can still read, up to 4 MiB per file. Supply `url` to restrict the expected attachment.
+
+For an attachment handed to Safari system downloads, set `MEARL_IOS_SAFARI_DOWNLOAD_DIRECTORY` in the provider host environment to the absolute path of an [iCloud Drive Downloads folder](https://support.apple.com/en-us/102440) that already syncs to the Mac. Choose a `page_download.timeout` that allows enough time for sync. The provider only copies the newly created file whose name matches the confirmed response, up to 256 MiB. For a file stored only on the iPhone, set `MEARL_IOS_SAFARI_DOWNLOAD_PICKER=1` in the provider host environment. Allow time to select the file, for example with `timeout: 90000`. Safari opens a separate file selection tab. The user authorizes access in the iOS picker, then Web Inspector returns the chosen file in chunks. The original stays on the phone. Safari must expose the isolated blank tab to the debugger. If the inspector does not report an attachment filename, pass a `url` whose path identifies the name.
+
+`set_timezone` changes the JavaScript Date and Intl timezone for the selected tab. Use an IANA timezone or an empty string to restore the device timezone. Native browser UI and the device retain their original timezone. Tab recording is unavailable.
 
 ### Native iOS interface
 
 Connect a trusted iPhone running iOS 27 or later to a Mac via USB. Native control uses Developer Mode and a compatible developer image. If Developer Mode is disabled, the Provider tries to reveal the switch before prompting you to turn it on under Settings → Privacy & Security → Developer Mode and confirm after restarting.
 
 ```sh
-mearl browser_manage --local --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
+mearl browser_manage --local --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
 mearl tab_list --browser '<browserId>'
 mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
 mearl page_screenshot --browser '<browserId>' --payload '{"tabId":1}' --output screen.png
 ```
 
-`page_snapshot` reads the iPhone accessibility tree. In portrait orientation, use the current snapshot’s `@eN` references to click controls, or use viewport points for clicks and drags. After taking a screenshot, coordinate input uses screenshot pixels. Use `page_type` with `selector` set to `:focus` to type into an active input. Supply `appId` to launch and attach to an App, or use `attachExisting: true` for the specified foreground App. `detach` leaves the App running. `close` can quit an App that the Provider started.
+`page_snapshot` reads the iPhone accessibility tree. In portrait orientation, use the current snapshot’s `@eN` references to click controls, or use viewport points for clicks and drags. After taking a screenshot, coordinate input uses screenshot pixels. Use a field ref or `:focus` with `page_type` and set `clearFirst: true` to replace the value. Use `page_press` for common keys and `page_wait` to wait for a control. Use `launch` with `appId` to start an app. Use `attach` with `appId` to connect to the foreground app, or omit `appId` to attach to the device screen. `detach` leaves the App running. `close` can quit an App that the Provider started.
 
 To open an App before controlling the current device screen, pass both `nativeMode: "screen"` and `appId`. CoreDevice opens the requested App and the instance controls the device screen. Use `detach` to disconnect.
 
 `page_type` temporarily uses the system clipboard and confirms the input through the accessibility tree. If the App hides or reformats the text, Mearl may report that it could not confirm the result. Check the screen before retrying.
+
+### Native Android interface
+
+Choose the Android native interface launch form or set `platform: "android"` and `nativeApp: true`. Omit `appId` to attach the screen or supply a package name to target an app. The provider uses authorized ADB over USB or wireless debugging.
+
+Use `tab_list` to obtain the screen tab, then take an accessibility snapshot. The provider supports structured taps and editing, coordinate gestures, scroll, common key events, waits and PNG screenshots. App mode verifies the foreground window before input. Device-screen mode can handle system prompts. ADB text input accepts printable ASCII. Clearing a field and modifier combinations require Android’s `input keycombination` command. The Android native path still needs device verification.
+
+### Switching between native and web targets
+
+Native and web targets use separate browser IDs. Launch the same native target again to bring its app to the foreground. After switching, use `tab_list` or a fresh snapshot to resolve the tab and refs in the current target. Safari native dialogs can be handled through the iPhone native target when it exposes the relevant controls.
 
 ## Install from source
 

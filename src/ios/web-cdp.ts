@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket, WebSocketServer } from 'ws';
-import { parseJsonResponseText } from '@mearl/browser-core';
+import { HeaderRuleSet, parseJsonResponseText, PageActionPreconditionError, type SetRuleParams } from '@mearl/browser-core';
+import { checkSafariDownloadTrigger, SafariDownloadCapture, SafariDownloadHandoff, SafariDownloadUnobserved, type SafariCaptureDownload } from './download-capture.js';
+import { isSafariPickerUrl } from '../safari-local-file.js';
+import { setSafariPageTimezone } from './page-timezone.js';
+import type { JsonValue } from '@mearl/provider';
 import type { Phone } from '../devices.js';
 import { holdIosInspectorAwake, WebInspector, type InspectorPage, type ProtocolObject } from './web-inspector.js';
 
@@ -33,24 +37,49 @@ function targetInfo(page: InspectorPage, attached: boolean) {
 
 type Pending = { target?: string; finish: (reply: Message) => void };
 type FetchPattern = { url: string; stage: 'request' | 'response'; isRegex: true };
+const rulePattern: FetchPattern = { url: '^.*$', stage: 'request', isRegex: true };
 let wireSequence = Math.floor(Math.random() * 1_000_000_000);
+
+export type SafariPickerSession = {
+  evaluate<T>(source: string, args: JsonValue[], waitForPromise?: boolean): Promise<T>;
+  close(): Promise<void>;
+};
+
+export type OpenSafariPickerSession = (targetId: string, url: string, deadline: number) => Promise<SafariPickerSession>;
+export interface SafariHeaderRuleControl {
+  set(data: SetRuleParams, targetId?: string, deadline?: number): Promise<unknown>;
+  list(): ReturnType<HeaderRuleSet['list']>;
+  clear(): Promise<void>;
+}
 
 class PageSession {
   readonly id = randomUUID().toUpperCase();
   private inner?: string;
   private closed = false;
+  private closing = false;
   private release?: Promise<void>;
   private readonly pending = new Map<number, Pending>();
   private wake?: NodeJS.Timeout;
   private readonly domains = new Set<string>();
   private readonly requests = new Map<string, ProtocolObject>();
   private fetchPatterns: FetchPattern[] = [];
+  private interceptions: FetchPattern[] = [];
+  private interceptionQueue: Promise<unknown> = Promise.resolve();
+  private download?: SafariDownloadCapture;
+  private readonly contexts = new Set<number>();
+  private readonly timezoneKey: string;
+  private timezone = '';
+  private timezoneRevision = Date.now();
+  private timezoneKnown = false;
+  private timezoneQueue: Promise<unknown> = Promise.resolve();
   private frame: ProtocolObject = {};
   private commits = 0;
   private lifecycleEvents = false;
 
   constructor(readonly page: InspectorPage, private readonly inspector: WebInspector,
-    private readonly emit: (message: Message) => void) {}
+    private readonly emit: (message: Message) => void, private readonly headerRules?: () => HeaderRuleSet) {
+    this.timezoneKey = `mearl.timezone.${page.id}`;
+  }
 
   async open() {
     await this.inspector.attach(this.page, this.id);
@@ -66,9 +95,17 @@ class PageSession {
 
   close(): Promise<void> {
     if (this.release) return this.release;
-    this.closed = true;
-    this.cancel();
-    this.release = this.inspector.active ? this.inspector.detach(this.page, this.id).catch(() => {}) : Promise.resolve();
+    this.closing = true;
+    this.download?.stop('The Safari page closed before the attachment could be copied.');
+    if (!this.inspector.active) this.cancel();
+    this.release = (async () => {
+      await this.timezoneQueue;
+      if (this.timezone && this.inspector.active && this.inner)
+        await this.applyTimezone('', ++this.timezoneRevision).catch(() => {});
+      this.closed = true;
+      this.cancel();
+      if (this.inspector.active) await this.inspector.detach(this.page, this.id).catch(() => {});
+    })();
     return this.release;
   }
 
@@ -84,8 +121,12 @@ class PageSession {
     switch (message.method) {
       case 'Target.targetCreated': {
         const info = object(params.targetInfo);
-        if (!this.inner && (!info.type || info.type === 'page') && info.isProvisional !== true && typeof info.targetId === 'string')
-          this.inner = info.targetId;
+        if (typeof info.targetId !== 'string' || (info.type && info.type !== 'page')) return;
+        if (info.isProvisional === true && this.timezone)
+          void this.forward(info.targetId, ++wireSequence, 'Page.setBootstrapScript', {
+            source: this.timezoneSource(this.timezone, this.timezoneRevision),
+          }).catch(() => {});
+        else if (!this.inner && info.isProvisional !== true) this.inner = info.targetId;
         return;
       }
       case 'Target.didCommitProvisionalTarget': {
@@ -95,8 +136,16 @@ class PageSession {
         if (previous) this.cancel(previous);
         this.sendEvent('Runtime.executionContextsCleared');
         this.requests.clear();
+        this.contexts.clear();
+        if (this.timezone && !this.closing) {
+          const reapply = this.timezoneQueue.then(async () => {
+            if (this.timezone && !this.closing) await this.applyTimezone(this.timezone, ++this.timezoneRevision);
+          });
+          this.timezoneQueue = reapply.catch(() => {});
+        }
         for (const domain of this.domains) void this.rpc(domain).catch(() => {});
-        if (this.fetchPatterns.length) void this.enableFetch(this.fetchPatterns).catch(() => {});
+        this.interceptions = [];
+        if (this.fetchPatterns.length || this.headerRules?.().size) void this.updateInterceptions().catch(() => {});
         return;
       }
       case 'Target.targetDestroyed':
@@ -123,10 +172,17 @@ class PageSession {
   private event(message: Message) {
     const { method, params = {} } = message;
     if (!method) return;
+    this.download?.observe(method, params);
     if (method === 'Runtime.executionContextCreated') {
       const context = object(params.context);
       if (context.type && context.type !== 'normal') return;
+      if (typeof context.id === 'number') this.contexts.add(context.id);
       params.context = { origin: '', ...context, auxData: { isDefault: true, type: 'default', frameId: context.frameId } };
+    } else if (method === 'Runtime.executionContextDestroyed') {
+      const context = params.executionContextId ?? params.id;
+      if (typeof context === 'number') this.contexts.delete(context);
+    } else if (method === 'Runtime.executionContextsCleared') {
+      this.contexts.clear();
     } else if (method === 'Page.frameNavigated') {
       const frame = object(params.frame);
       if (!frame.parentId) { this.frame = frame; this.commits++; }
@@ -146,8 +202,20 @@ class PageSession {
       const id = params.requestId;
       const meta = typeof id === 'string' ? this.requests.get(id) : undefined;
       const response = object(params.response);
+      const request = object(params.request ?? meta?.request ?? { url: response.url, method: 'GET', headers: {} });
+      const stage = method === 'Network.responseIntercepted' ? 'response' : 'request';
+      const url = request.url;
+      const forwarded = typeof url === 'string' && this.fetchPatterns.some(pattern =>
+        pattern.stage === stage && new RegExp(pattern.url).test(url));
+      if (!forwarded) {
+        if (typeof id !== 'string') return;
+        const headers = stage === 'request' && this.ruleHeaders(request, meta);
+        const resume = () => this.rpc('Network.interceptContinue', { requestId: id, stage });
+        void (headers ? this.rpc('Network.interceptWithRequest', { requestId: id, headers }).catch(resume) : resume()).catch(() => {});
+        return;
+      }
       this.sendEvent('Fetch.requestPaused', { requestId: id, networkId: id, frameId: meta?.frameId ?? this.frame.id,
-        resourceType: meta?.type ?? 'Other', request: params.request ?? meta?.request ?? { url: response.url, method: 'GET', headers: {} },
+        resourceType: meta?.type ?? 'Other', request,
         ...(method === 'Network.responseIntercepted' ? { responseStatusCode: response.status, responseStatusText: response.statusText,
           responseHeaders: Object.entries(object(response.headers)).map(([name, value]) => ({ name, value: String(value) })) } : {}) });
       return;
@@ -194,6 +262,22 @@ class PageSession {
     const result = await this.rpc('Runtime.evaluate', { expression, returnByValue: true });
     if (result.wasThrown) throw new Error('WebKit could not evaluate a page helper.');
     return object(object(result.result).value);
+  }
+
+  async evaluatePicker<T>(source: string, args: JsonValue[], waitForPromise: boolean) {
+    const expression = `(${source})(...${JSON.stringify(args)})`;
+    const evaluated = await this.rpc('Runtime.evaluate', { expression, returnByValue: !waitForPromise });
+    if (evaluated.wasThrown || evaluated.exceptionDetails) throw new Error('Safari could not evaluate the local file picker.');
+    const result = object(evaluated.result);
+    if (!waitForPromise) return result.value as T;
+    const objectId = result.objectId;
+    if (typeof objectId !== 'string' || (result.subtype !== 'promise' && result.className !== 'Promise'))
+      throw new Error('Safari did not start reading the selected file.');
+    try {
+      const awaited = await this.rpc('Runtime.awaitPromise', { promiseObjectId: objectId, returnByValue: true });
+      if (awaited.wasThrown || awaited.exceptionDetails) throw new Error('Safari could not read the selected file.');
+      return object(awaited.result).value as T;
+    } finally { void this.rpc('Runtime.releaseObject', { objectId }).catch(() => {}); }
   }
 
   private async screenshot(params: ProtocolObject) {
@@ -243,12 +327,134 @@ class PageSession {
     return { frameId: this.frame.id };
   }
 
+  private timezoneSource(zone: string, revision: number) {
+    return `(${setSafariPageTimezone.toString()})(${JSON.stringify(this.timezoneKey)},${JSON.stringify(zone)},${revision})`;
+  }
+
+  private async applyTimezone(zone: string, revision: number) {
+    const expression = this.timezoneSource(zone, revision);
+    await this.rpc('Page.setBootstrapScript', zone ? { source: expression } : {});
+    const contexts = this.contexts.size ? [...this.contexts] : [undefined];
+    await Promise.all(contexts.map(async contextId => {
+      const result = await this.rpc('Runtime.evaluate', { expression, returnByValue: true,
+        ...(contextId !== undefined ? { contextId } : {}) });
+      if (result.wasThrown || object(result.result).value !== true)
+        throw new Error('Safari did not confirm a change to the page timezone.');
+    }));
+  }
+
+  private async updateTimezone(zone: string) {
+    try {
+      await this.applyTimezone(zone, ++this.timezoneRevision);
+      this.timezone = zone;
+      this.timezoneKnown = true;
+    } catch (error) {
+      if (this.inspector.active && this.inner)
+        await this.applyTimezone(this.timezone, ++this.timezoneRevision).catch(() => {});
+      throw error;
+    }
+  }
+
+  private setTimezone(zone: unknown) {
+    if (typeof zone !== 'string' || this.closing || zone.length > 128)
+      throw new PageActionPreconditionError('Supply an IANA timezone or an empty string to restore the device timezone.');
+    const next = zone.trim();
+    if (next) {
+      if (!/^[a-zA-Z][a-zA-Z0-9_+/-]*$/.test(next))
+        throw new PageActionPreconditionError('Supply an IANA timezone for Safari, such as Asia/Shanghai.');
+      try { new Intl.DateTimeFormat('en-US', { timeZone: next }); }
+      catch { throw new PageActionPreconditionError('Safari timezone must be a valid IANA identifier.'); }
+    }
+    const update = this.timezoneQueue.then(async () => {
+      if (next !== this.timezone || !this.timezoneKnown) await this.updateTimezone(next);
+      return {};
+    });
+    this.timezoneQueue = update.catch(() => {});
+    return update;
+  }
+
+  async captureDownload(url: string | undefined, deadline: number, trigger: () => Promise<unknown>) {
+    if (this.download) throw new PageActionPreconditionError('Another download capture is active on this Safari tab.');
+    const capture = new SafariDownloadCapture(url, deadline, requestId => this.rpc('Network.getResponseBody', { requestId }));
+    this.download = capture;
+    try {
+      if (!this.domains.has('Network.enable')) await this.invoke('Network.enable', {});
+      if (Date.now() >= deadline) throw new PageActionPreconditionError('The Safari download deadline passed before clicking.');
+      capture.start();
+      const action = await trigger();
+      checkSafariDownloadTrigger(action);
+      try { return { file: await capture.result, action }; }
+      catch (error) {
+        if (error instanceof SafariDownloadHandoff || error instanceof SafariDownloadUnobserved) error.action = action;
+        throw error;
+      }
+    } finally {
+      capture.stop('Safari download capture ended.');
+      this.download = undefined;
+    }
+  }
+
   private async enableFetch(patterns: FetchPattern[]) {
     for (const pattern of patterns) await this.rpc('Network.addInterception', { ...pattern });
     return this.rpc('Network.setInterceptionEnabled', { enabled: true });
   }
 
+  private ruleHeaders(request: ProtocolObject, meta: ProtocolObject | undefined, headers = object(request.headers)) {
+    if (typeof request.url !== 'string') return;
+    const type = meta?.type;
+    const resourceType = type === 'XHR' || type === 'Fetch' ? 'xmlhttprequest'
+      : type === 'Document' && this.frame.id && meta?.frameId
+        ? (meta.frameId === this.frame.id ? 'main_frame' : 'sub_frame') : undefined;
+    if (!resourceType) return;
+    const replacements = this.headerRules?.().apply(request.url, resourceType,
+      Object.entries(headers).map(([name, value]) => ({ name, value: String(value) })));
+    return replacements && headerRecord(replacements);
+  }
+
+  updateInterceptions(hostPatterns?: FetchPattern[]) {
+    const operation = this.interceptionQueue.then(async () => {
+      const previousHost = this.fetchPatterns;
+      const nextHost = hostPatterns ?? previousHost;
+      const combined = [...new Map([
+        ...nextHost, ...(this.headerRules?.().size ? [rulePattern] : []),
+      ].map(pattern => [JSON.stringify(pattern), pattern])).values()];
+      const before = this.interceptions;
+      this.fetchPatterns = nextHost;
+      if (JSON.stringify(before) !== JSON.stringify(combined)) {
+        this.interceptions = [];
+        try {
+          if (before.length) await this.disableFetch(before);
+          if (combined.length) await this.enableFetch(combined);
+          this.interceptions = combined;
+        } catch (error) {
+          this.fetchPatterns = previousHost;
+          await this.disableFetch(combined).catch(() => {});
+          if (before.length) {
+            try { await this.enableFetch(before); this.interceptions = before; }
+            catch { /* The page can disappear during a network update. */ }
+          }
+          throw error;
+        }
+      }
+      return {};
+    });
+    this.interceptionQueue = operation.catch(() => {});
+    return operation;
+  }
+
+  async attachHeaderRules() {
+    if (this.headerRules?.().size) {
+      if (!this.frame.id) await this.invoke('Page.getFrameTree', {});
+      if (!this.domains.has('Network.enable')) {
+        await this.invoke('Network.enable', {});
+        return;
+      }
+    }
+    await this.updateInterceptions();
+  }
+
   async invoke(method: string, params: ProtocolObject): Promise<ProtocolObject> {
+    if (this.domains.has(method)) return {};
     switch (method) {
       case 'Runtime.evaluate':
       case 'Runtime.callFunctionOn': {
@@ -279,23 +485,18 @@ class PageSession {
           const url = '^' + glob.split('*').map(part => part.replace(/[|\\{}()[\]^$+?.]/g, '\\$&')).join('.*') + '$';
           return { url, stage: pattern.requestStage === 'Response' ? 'response' : 'request', isRegex: true } satisfies FetchPattern;
         });
-        if (this.fetchPatterns.length) await this.disableFetch();
-        try {
-          const result = await this.enableFetch(patterns);
-          this.fetchPatterns = patterns;
-          return result;
-        } catch (error) {
-          await this.disableFetch(patterns).catch(() => {});
-          throw error;
-        }
+        return this.updateInterceptions(patterns);
       }
-      case 'Fetch.disable': return this.disableFetch();
+      case 'Fetch.disable': return this.updateInterceptions([]);
       case 'Fetch.continueResponse': return this.rpc('Network.interceptContinue', { requestId: params.requestId, stage: 'response' });
       case 'Fetch.continueRequest': {
         const { requestId, url, method, postData, headers } = params;
-        if (url === undefined && method === undefined && postData === undefined && headers === undefined)
+        const meta = typeof requestId === 'string' ? this.requests.get(requestId) : undefined;
+        const replacement = this.ruleHeaders(object(meta?.request), meta, headers === undefined ? undefined : headerRecord(headers));
+        if (url === undefined && method === undefined && postData === undefined && headers === undefined && !replacement)
           return this.rpc('Network.interceptContinue', { requestId, stage: 'request' });
-        return this.rpc('Network.interceptWithRequest', { requestId, url, method, postData, headers: headers === undefined ? undefined : headerRecord(headers) });
+        return this.rpc('Network.interceptWithRequest', { requestId, url, method, postData,
+          headers: replacement ?? (headers === undefined ? undefined : headerRecord(headers)) });
       }
       case 'Fetch.failRequest': return this.rpc('Network.interceptRequestWithError', { requestId: params.requestId, errorType: 'General' });
       case 'Fetch.fulfillRequest': {
@@ -306,18 +507,22 @@ class PageSession {
           mimeType: mimeType?.split(';', 1)[0] ?? 'text/plain', headers });
       }
       case 'Network.setCacheDisabled': return this.rpc('Network.setResourceCachingDisabled', { disabled: params.cacheDisabled });
+      case 'Emulation.setTimezoneOverride': return this.setTimezone(params.timezoneId);
       case 'Emulation.setFocusEmulationEnabled':
       case 'Page.bringToFront':
         throw protocolError({ code: -32601, message: `${method} is unavailable through iOS Web Inspector.` });
     }
     const result = await this.rpc(method, params);
     if (['Page.enable', 'Runtime.enable', 'Network.enable', 'Console.enable', 'DOM.enable'].includes(method)) this.domains.add(method);
+    if (method === 'Network.enable' && this.headerRules?.().size) {
+      if (!this.frame.id) await this.invoke('Page.getFrameTree', {});
+      await this.updateInterceptions();
+    }
     if (method.endsWith('.disable')) this.domains.delete(method.replace(/disable$/, 'enable'));
     return result;
   }
 
-  private async disableFetch(patterns = this.fetchPatterns) {
-    this.fetchPatterns = [];
+  private async disableFetch(patterns: FetchPattern[]) {
     const result = await this.rpc('Network.setInterceptionEnabled', { enabled: false });
     for (const pattern of patterns) await this.rpc('Network.removeInterception', { ...pattern }).catch(() => {});
     return result;
@@ -331,21 +536,31 @@ function headerRecord(value: unknown) {
   }));
 }
 
-function bridgeConnection(socket: WebSocket, inspector: WebInspector, owned: Map<string, PageSession>) {
-  const sessions = new Map<string, PageSession>();
+function bridgeConnection(socket: WebSocket, inspector: WebInspector, owned: Map<string, PageSession>, headerRules: () => HeaderRuleSet) {
+  type Attachment = { session: PageSession; ready: Promise<void>; ids: Set<string> };
+  const sessions = new Map<string, Attachment>();
+  const attachments = new Map<string, Attachment>();
   const visible = new Map<string, string>();
   let discover = false;
   let closed = false;
   const send = (message: Message) => { if (!closed && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); };
-  const detach = async (session: PageSession) => {
-    sessions.delete(session.id);
+  const detach = async (id: string) => {
+    const attachment = sessions.get(id);
+    if (!attachment) return;
+    const { session, ids } = attachment;
+    sessions.delete(id);
+    ids.delete(id);
+    send({ method: 'Target.detachedFromTarget', params: { sessionId: id, targetId: session.page.id } });
+    if (ids.size) return;
     try { await session.close(); }
-    finally { if (owned.get(session.page.id) === session) owned.delete(session.page.id); }
-    send({ method: 'Target.detachedFromTarget', params: { sessionId: session.id, targetId: session.page.id } });
+    finally {
+      attachments.delete(session.id);
+      if (owned.get(session.page.id) === session) owned.delete(session.page.id);
+    }
   };
   const change = () => {
-    const pages = new Map(inspector.pages.map(page => [page.id, page]));
-    for (const session of sessions.values()) if (!pages.has(session.page.id)) void detach(session);
+    const pages = new Map(inspector.pages.filter(page => !isSafariPickerUrl(page.url)).map(page => [page.id, page]));
+    for (const [id, { session }] of sessions) if (!pages.has(session.page.id)) void detach(id);
     if (!discover) return;
     for (const id of visible.keys()) if (!pages.has(id)) {
       visible.delete(id);
@@ -362,14 +577,14 @@ function bridgeConnection(socket: WebSocket, inspector: WebInspector, owned: Map
     }
   };
   const receive = (sessionId: string, message: Message) => {
-    try { sessions.get(sessionId)?.receive(message); }
+    try { attachments.get(sessionId)?.session.receive(message); }
     catch { socket.terminate(); }
   };
   const invoke = async (message: Message): Promise<ProtocolObject> => {
     const { method, params = {}, sessionId } = message;
     if (!method) throw protocolError({ code: -32600, message: 'Missing CDP method.' });
     if (sessionId) {
-      const session = sessions.get(sessionId);
+      const session = sessions.get(sessionId)?.session;
       if (!session) throw new Error('The Web Inspector page session is closed.');
       return session.invoke(method, params);
     }
@@ -383,27 +598,38 @@ function bridgeConnection(socket: WebSocket, inspector: WebInspector, owned: Map
         return {};
       case 'Target.getTargets':
         await inspector.refresh();
-        return { targetInfos: inspector.pages.map(page => targetInfo(page, owned.has(page.id))) };
+        return { targetInfos: inspector.pages.filter(page => !isSafariPickerUrl(page.url)).map(page => targetInfo(page, owned.has(page.id))) };
       case 'Target.getTargetInfo':
       case 'Target.attachToTarget': {
-        const page = inspector.pages.find(page => page.id === params.targetId);
+        const page = inspector.pages.find(page => page.id === params.targetId && !isSafariPickerUrl(page.url));
         if (!page) throw new Error('The iPhone Web Inspector page no longer exists.');
         if (method === 'Target.getTargetInfo') return { targetInfo: targetInfo(page, owned.has(page.id)) };
-        if (owned.has(page.id)) throw new Error('The Web Inspector page is already attached.');
-        const session = new PageSession(page, inspector, send);
-        owned.set(page.id, session);
-        sessions.set(session.id, session);
+        const existing = owned.get(page.id);
+        let attachment = existing && attachments.get(existing.id);
+        if (existing && !attachment?.ids.size) throw new Error('The Web Inspector page is already attached.');
+        if (!attachment) {
+          const session = new PageSession(page, inspector, event => {
+            for (const id of attachments.get(session.id)?.ids ?? []) send({ ...event, sessionId: id });
+          }, headerRules);
+          attachment = { session, ready: session.open(), ids: new Set() };
+          owned.set(page.id, session);
+          attachments.set(session.id, attachment);
+        }
+        // Frame evaluation opens a temporary CDP session on the same tab. WebKit
+        // permits one physical debugger per page, so reuse it on this connection.
+        const id = existing ? randomUUID().toUpperCase() : attachment.session.id;
+        attachment.ids.add(id);
+        sessions.set(id, attachment);
         try {
-          await session.open();
-          if (closed) throw new Error('The debugger disconnected before attaching.');
-          send({ method: 'Target.attachedToTarget', params: { sessionId: session.id,
+          await attachment.ready;
+          if (closed || !sessions.has(id)) throw new Error('The debugger disconnected before attaching.');
+          send({ method: 'Target.attachedToTarget', params: { sessionId: id,
             targetInfo: targetInfo(page, true), waitingForDebugger: false } });
-          return { sessionId: session.id };
-        } catch (error) { await detach(session); throw error; }
+          return { sessionId: id };
+        } catch (error) { await detach(id); throw error; }
       }
       case 'Target.detachFromTarget': {
-        const session = typeof params.sessionId === 'string' ? sessions.get(params.sessionId) : undefined;
-        if (session) await detach(session);
+        if (typeof params.sessionId === 'string') await detach(params.sessionId);
         return {};
       }
       default: throw protocolError({ code: -32601, message: `${method} is unavailable through iOS Web Inspector.` });
@@ -415,8 +641,7 @@ function bridgeConnection(socket: WebSocket, inspector: WebInspector, owned: Map
     if (closed) return;
     closed = true;
     inspector.events.off('change', change);
-    inspector.events.off('message', receive);
-    for (const session of sessions.values()) void detach(session);
+    void Promise.allSettled([...sessions.keys()].map(detach)).finally(() => inspector.events.off('message', receive));
   };
   socket.once('close', close);
   socket.on('error', close);
@@ -437,6 +662,51 @@ function bridgeConnection(socket: WebSocket, inspector: WebInspector, owned: Map
 export async function serveWebInspector(inspector: WebInspector) {
   const path = `/devtools/browser/${randomUUID()}`;
   const owned = new Map<string, PageSession>();
+  const pickerSessions = new Set<() => Promise<void>>();
+  let ruleSet = new HeaderRuleSet();
+  let ruleQueue: Promise<unknown> = Promise.resolve();
+  const updateRules = <T>(run: () => Promise<T>) => {
+    const result = ruleQueue.then(run);
+    ruleQueue = result.catch(() => {});
+    return result;
+  };
+  const debugPages = () => [...owned.values()].filter(session => !isSafariPickerUrl(session.page.url));
+  const headerRules: SafariHeaderRuleControl = {
+    list: () => ruleSet.list(),
+    set(data, targetId, deadline) {
+      return updateRules(async () => {
+        const pages = debugPages();
+        if (data.enabled === false) {
+          const result = ruleSet.remove(data.ruleId, 'Safari set_rule');
+          if (result.affectedCount && !ruleSet.size) await Promise.allSettled(pages.map(page => page.attachHeaderRules()));
+          return result;
+        }
+        const page = targetId ? owned.get(targetId) : pages.at(-1);
+        if (!page || !pages.includes(page))
+          throw new PageActionPreconditionError('Open an inspectable Safari tab or supply its tabId to set a request header rule.');
+        if (deadline !== undefined && deadline <= Date.now())
+          throw new PageActionPreconditionError('The Safari header rule deadline passed before installing the rule.');
+        const result = ruleSet.add(data, 'Safari set_rule');
+        try {
+          await page.attachHeaderRules();
+          if (deadline !== undefined && deadline <= Date.now())
+            throw new PageActionPreconditionError('The Safari header rule installation exceeded its deadline.');
+        } catch (error) {
+          ruleSet.remove(result.ruleId);
+          await page.attachHeaderRules().catch(() => {});
+          throw error;
+        }
+        // Installed rules also apply when any other debugger page becomes active.
+        void Promise.allSettled(pages.filter(candidate => candidate !== page).map(candidate => candidate.attachHeaderRules()));
+        return result;
+      });
+    },
+    clear: () => updateRules(async () => {
+      if (!ruleSet.size) return;
+      ruleSet = new HeaderRuleSet();
+      await Promise.allSettled(debugPages().map(page => page.attachHeaderRules()));
+    }),
+  };
   let port = 0;
   const localHost = () => `127.0.0.1:${port}`;
   const endpoint = () => `ws://${localHost()}${path}`;
@@ -455,7 +725,7 @@ export async function serveWebInspector(inspector: WebInspector) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   server.on('upgrade', (request, socket, head) => {
     if (!inspector.active || request.url !== path || request.headers.host !== localHost() || request.headers.origin) { socket.destroy(); return; }
-    sockets.handleUpgrade(request, socket, head, front => bridgeConnection(front, inspector, owned));
+    sockets.handleUpgrade(request, socket, head, front => bridgeConnection(front, inspector, owned, () => ruleSet));
   });
   inspector.events.once('closed', () => { for (const socket of sockets.clients) socket.terminate(); });
   await new Promise<void>((resolve, reject) => {
@@ -465,7 +735,55 @@ export async function serveWebInspector(inspector: WebInspector) {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('The Safari debugger could not bind to loopback.');
   port = address.port;
-  return { port, endpoint: endpoint(), async dispose() {
+  const captureDownload: SafariCaptureDownload = (targetId, url, deadline, trigger) => {
+    const session = owned.get(targetId);
+    if (!session) throw new PageActionPreconditionError('The Safari page is no longer attached. Run tab_list again.');
+    return session.captureDownload(url, deadline, trigger);
+  };
+  const openPickerPage: OpenSafariPickerSession = async (targetId, url, deadline) => {
+    const find = () => inspector.pages.find(page => page.id === targetId && page.url === url &&
+      page.bundle === 'com.apple.mobilesafari');
+    const page = find();
+    if (!isSafariPickerUrl(url) || !page || owned.has(page.id) || deadline <= Date.now())
+      throw new PageActionPreconditionError('The isolated Safari picker page is no longer available.');
+    const session = new PageSession(page, inspector, () => {});
+    owned.set(page.id, session);
+    const receive = (sessionId: string, message: Message) => {
+      if (sessionId === session.id) session.receive(message);
+    };
+    const detach = async () => {
+      try { await session.close(); }
+      finally {
+        inspector.events.off('message', receive);
+        inspector.events.off('closed', disconnect);
+        pickerSessions.delete(detach);
+        if (owned.get(page.id) === session) owned.delete(page.id);
+      }
+    };
+    const disconnect = () => { void detach(); };
+    inspector.events.on('message', receive);
+    inspector.events.once('closed', disconnect);
+    pickerSessions.add(detach);
+    try { await session.open(); }
+    catch (error) { await detach(); throw error; }
+
+    return {
+      async evaluate<T>(source: string, args: JsonValue[], waitForPromise = false) {
+        if (!find() || Date.now() >= deadline)
+          throw new PageActionPreconditionError('The isolated Safari picker page changed or expired.');
+        return session.evaluatePicker<T>(source, args, waitForPromise);
+      },
+      async close() {
+        try {
+          if (inspector.active && find())
+            await session.evaluatePicker('(url) => { if (location.href === url) window.close(); }', [url], false);
+        } catch { /* The temporary tab may already have closed. */ }
+        finally { await detach(); }
+      },
+    };
+  };
+  return { port, endpoint: endpoint(), captureDownload, openPickerPage, headerRules, async dispose() {
+    await Promise.allSettled([...pickerSessions].map(close => close()));
     await Promise.all([...owned.values()].map(session => session.close()));
     for (const socket of sockets.clients) socket.terminate();
     sockets.close();

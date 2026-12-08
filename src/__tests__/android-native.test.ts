@@ -1,0 +1,84 @@
+import { expect, it, vi } from 'vitest';
+import { AndroidNative, parseAndroidHierarchy } from '../android-native.js';
+
+const phone = { id: 'android-fixture', name: 'Android', connection: 'usb', status: 'ready' } as const;
+const appId = 'org.mearl.android';
+const xml = (buttonX = 10, focus = true) => `<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node package="${appId}" class="android.widget.FrameLayout" enabled="true" bounds="[0,0][400,800]">
+    <node package="${appId}" class="android.widget.Button" enabled="true" clickable="true"
+      text="Show &amp; select" resource-id="${appId}:id/select" bounds="[${buttonX},10][110,60]"/>
+    <node package="${appId}" class="android.widget.EditText" enabled="true"
+      password="true" text="do-not-expose" focused="${focus}" content-desc="Password" bounds="[10,70][110,110]"/>
+  </node>
+</hierarchy>`;
+
+function adbf() {
+  let current = appId;
+  let hierarchy = xml();
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (command === 'dumpsys window windows')
+      return Buffer.from(`mCurrentFocus=Window{cafebab0 u0 ${current}/.MainActivity}\n`);
+    if (command === 'wm size') return Buffer.from('Physical size: 400x800\n');
+    if (command?.includes('uiautomator dump ')) return Buffer.from(hierarchy);
+    if (command?.startsWith('cmd package resolve-activity')) return Buffer.from(`${appId}/.MainActivity\n`);
+    if (command?.startsWith('am start -W ')) {
+      current = appId;
+      return Buffer.from('Status: ok\nLaunchState: COLD\n');
+    }
+    return Buffer.alloc(0);
+  });
+  const open = (id?: string, attach = true) => AndroidNative.open(phone, id, attach, new AbortController().signal, undefined, undefined, run);
+  const input = () => run.mock.calls.map(([args]) => args[1]).filter(command => command?.startsWith('input '));
+  return { run, open, input, setWindow: (name: string) => { current = name; },
+    setXml: (document: string) => { hierarchy = document; } };
+}
+
+function invoke(target: AndroidNative, action: Parameters<AndroidNative['invoke']>[0]['action'],
+  data: Parameters<AndroidNative['invoke']>[0]['data'] = {}) {
+  return target.invoke({ browserId: 'android-native:fixture', action, data: { tabId: 1, ...data } });
+}
+
+it('reads a typed hierarchy and dispatches a reference click without capturing a screenshot', async () => {
+  const { open, run, input } = adbf();
+  const target = await open(appId);
+  const { snapshot } = await invoke(target, 'page_snapshot') as { snapshot: string };
+  expect(snapshot).not.toContain('do-not-expose');
+  const selector = snapshot.match(/(@e\d+) \[button "Show & select"/)?.[1];
+  expect(selector).toBeDefined();
+  await expect(invoke(target, 'page_click', { selector })).resolves.toEqual({ clicked: true });
+  expect(input()).toEqual(['input tap 60 35']);
+  expect(run.mock.calls.every(([args]) => args[0] === 'shell')).toBe(true);
+  await expect(invoke(target, 'page_click', { selector })).rejects.toThrow('current @eN');
+});
+
+it('rejects relocated refs and a foreign foreground without issuing input', async () => {
+  const { open, input, setXml, setWindow } = adbf();
+  const target = await open(appId);
+  const { snapshot } = await invoke(target, 'page_snapshot') as { snapshot: string };
+  const selector = snapshot.match(/(@e\d+) \[button "Show & select"/)?.[1];
+  setXml(xml(12));
+  await expect(invoke(target, 'page_click', { selector })).rejects.toThrow('moved or changed');
+  setWindow('org.mearl.other');
+  await expect(invoke(target, 'page_press', { key: 'Enter' })).rejects.toThrow('foreground');
+  expect(input()).toEqual([]);
+});
+
+it('rejects unsafe package syntax, quotes text, and clears a focused field', async () => {
+  const { open, input, run } = adbf();
+  await expect(open('org.mearl.app; unapproved', false)).rejects.toThrow('package name');
+  expect(run).not.toHaveBeenCalled();
+  const target = await open(appId);
+  await expect(invoke(target, 'page_type', { selector: ':focus', text: "O'Reilly & home", clearFirst: true }))
+    .resolves.toEqual({ typed: true, textLength: 15 });
+  expect(input()).toEqual(['input keycombination 113 29', "input text 'O'\\''Reilly%s&%shome'"]);
+  await expect(invoke(target, 'page_type', { selector: ':focus', text: '原生' })).rejects.toThrow('printable ASCII');
+});
+
+it('rejects XML document types and allows text-based native waits', async () => {
+  expect(() => parseAndroidHierarchy('<!DOCTYPE hierarchy SYSTEM "file:///fixture"><hierarchy rotation="0"/>')).toThrow('DTD');
+  const { open } = adbf();
+  const target = await open(appId);
+  await expect(invoke(target, 'page_wait', { text: 'Show & select', exact: true })).resolves.toEqual({ waited: true });
+});

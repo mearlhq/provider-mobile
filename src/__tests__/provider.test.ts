@@ -3,6 +3,7 @@ import { MobileProvider } from '../provider.js';
 import type { AndroidWebView } from '../android-webviews.js';
 import type { Phone, Platform } from '../devices.js';
 import { IosNative } from '../ios-native.js';
+import { AndroidNative } from '../android-native.js';
 
 const { publish } = vi.hoisted(() => ({ publish: vi.fn() }));
 vi.mock('@mearl/provider', async importOriginal => {
@@ -36,9 +37,11 @@ function fixture(devices: Phone[] = [wifi], views: AndroidWebView[] = []) {
   const isAlive = vi.fn(() => true);
   const openConnection = vi.fn(async () => ({ invoke, isAlive, dispose: stopHost }));
   const probe = vi.fn(async () => true);
+  const openAndroidNative = vi.fn<typeof AndroidNative.open>();
   const provider = new MobileProvider({
     discover: async (platform: Platform) => ({ platform, devices }),
     discoverNative: async () => ({ platform: 'ios', devices }),
+    openAndroidNative,
     discoverWebViews: vi.fn(async () => views),
     launchBrowser,
     openLink,
@@ -47,6 +50,7 @@ function fixture(devices: Phone[] = [wifi], views: AndroidWebView[] = []) {
   });
   return {
     provider,
+    openAndroidNative,
     runtime: provider.server.runtime,
     launchBrowser,
     openLink,
@@ -104,23 +108,135 @@ describe('mobile Provider runtime', () => {
     vi.spyOn(IosNative, 'open').mockResolvedValue({
       title: 'iPhone screen', owned: false, actions: ['page_screenshot', 'tab_list'], close, dispose,
     } as unknown as IosNative);
-    const browser = await runtime.launch({ platform: 'ios', nativeApp: true });
+    const browser = await runtime.attach({ platform: 'ios', nativeApp: true });
     expect(browser).toMatchObject({ ownership: 'attached', operations: ['detach'] });
     await expect(runtime.detach({ browserId: browser.browserId })).resolves.toEqual({ detached: true });
     expect(dispose).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
   });
 
+  it('registers Android native targets alongside Chrome with the same public actions', async () => {
+    const { runtime, openAndroidNative } = fixture();
+    const invoke = vi.fn(async () => ({ snapshot: 'Android tree' }));
+    const dispose = vi.fn(async () => {});
+    openAndroidNative.mockResolvedValueOnce({
+      title: 'Android screen', owned: false, actions: ['page_snapshot'], invoke, dispose, invalidate: vi.fn(),
+    } as unknown as AndroidNative);
+    const form = await runtime.getLaunchForm({ variant: 'android-native', values: {} });
+    expect(form).toMatchObject({ variant: 'android-native', values: { platform: 'android', nativeApp: true } });
+    const app = await runtime.attach({ platform: 'android', nativeApp: true });
+    const browser = await runtime.launch({ platform: 'android' });
+    expect(app.browserId).toMatch(/^android-native:/);
+    expect(browser.browserId).not.toEqual(app.browserId);
+    await expect(runtime.invokeAction({ browserId: app.browserId, action: 'page_snapshot', data: { tabId: 1 } }))
+      .resolves.toEqual({ snapshot: 'Android tree' });
+    await runtime.detach({ browserId: app.browserId });
+    expect(dispose).toHaveBeenCalledOnce();
+    await expect(runtime.invokeAction({ browserId: browser.browserId, action: 'tab_list', data: {} })).resolves.toBeDefined();
+  });
+
+  it('orders iOS foreground changes with native actions and reuses both browser identifiers', async () => {
+    const { runtime, launchBrowser } = fixture([usb]);
+    let finish!: (value: unknown) => void;
+    const invoke = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    const invalidate = vi.fn();
+    const bringToForeground = vi.fn(async () => {});
+    vi.spyOn(IosNative, 'open').mockResolvedValueOnce({
+      title: 'Fixture', owned: false, actions: ['page_click'], invoke, invalidate, bringToForeground,
+    } as unknown as IosNative);
+    const app = { platform: 'ios', nativeApp: true, appId: 'org.mearl.fixture' };
+    const native = await runtime.launch(app);
+    const web = await runtime.attach({ platform: 'ios' });
+    const click = runtime.invokeAction({ browserId: native.browserId, action: 'page_click', data: { tabId: 1, selector: '@e1' } });
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+    const switchToSafari = runtime.launch({ platform: 'ios' });
+    await Promise.resolve();
+    expect(launchBrowser).not.toHaveBeenCalled();
+    finish({ clicked: true });
+    await expect(click).resolves.toEqual({ clicked: true });
+    await expect(switchToSafari).resolves.toMatchObject({ browserId: web.browserId });
+    expect(invalidate).toHaveBeenCalledBefore(launchBrowser);
+    await expect(runtime.launch(app)).resolves.toMatchObject({ browserId: native.browserId });
+    expect(bringToForeground).toHaveBeenCalledOnce();
+  });
+
   it('attaches to existing iOS App WebViews without foregrounding Safari', async () => {
     const { runtime, launchBrowser, openLink } = fixture([usb]);
     const form = await runtime.getLaunchForm({ variant: 'ios-webview', values: {} });
-    expect(form).toMatchObject({ variant: 'ios-webview', values: { platform: 'ios', attachExisting: true } });
-    const browser = await runtime.launch({ platform: 'ios', attachExisting: true });
+    expect(form).toMatchObject({ variant: 'ios-webview', operation: 'attach', values: { platform: 'ios' } });
+    const browser = await runtime.attach({ platform: 'ios' });
     expect(launchBrowser).not.toHaveBeenCalled();
     expect(openLink).toHaveBeenCalledExactlyOnceWith('ios', usb, expect.any(AbortSignal));
     expect(await runtime.launch({ platform: 'ios' })).toEqual(browser);
     expect(launchBrowser).toHaveBeenCalledExactlyOnceWith('ios', usb, expect.any(AbortSignal));
     expect(openLink).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches to Android Chrome without starting it and requires an App identifier to launch native', async () => {
+    const { runtime, launchBrowser, openLink, openAndroidNative } = fixture([usb]);
+    const attached = await runtime.attach({ platform: 'android' });
+    expect(attached.status).toBe('connected');
+    expect(openLink).toHaveBeenCalledOnce();
+    expect(launchBrowser).not.toHaveBeenCalled();
+    await expect(runtime.launch({ platform: 'android' })).resolves.toEqual(attached);
+    expect(launchBrowser).toHaveBeenCalledExactlyOnceWith('android', usb, expect.any(AbortSignal));
+    await expect(runtime.launch({ platform: 'android' })).resolves.toEqual(attached);
+    expect(launchBrowser).toHaveBeenCalledOnce();
+    await expect(runtime.launch({ platform: 'android', nativeApp: true })).rejects.toThrow('Supply appId');
+    expect(openAndroidNative).not.toHaveBeenCalled();
+    const form = await runtime.getLaunchForm({ variant: 'android-native-launch', values: {} });
+    expect(form).toMatchObject({ operation: 'launch', values: { platform: 'android', nativeApp: true } });
+    expect(form.inputSchema.required).toContain('appId');
+  });
+
+  it('launches Android Chrome when a concurrent passive attach cannot connect', async () => {
+    const { runtime, launchBrowser, openLink } = fixture([usb]);
+    let rejectAttach!: (error: Error) => void;
+    openLink.mockImplementationOnce(() => new Promise((_, reject) => { rejectAttach = reject; }));
+    const attached = expect(runtime.attach({ platform: 'android' })).rejects.toThrow('Chrome is not running');
+    await vi.waitFor(() => expect(openLink).toHaveBeenCalledOnce());
+    const launched = runtime.launch({ platform: 'android' });
+    rejectAttach(new Error('Chrome is not running'));
+    await attached;
+    await expect(launched).resolves.toMatchObject({ status: 'connected' });
+    expect(launchBrowser).toHaveBeenCalledOnce();
+    expect(openLink).toHaveBeenCalledTimes(2);
+  });
+
+  it('attaches to Android Chrome when a concurrent launch fails', async () => {
+    const { runtime, launchBrowser, openLink } = fixture([usb]);
+    let rejectLaunch!: (error: Error) => void;
+    launchBrowser.mockImplementationOnce(() => new Promise((_, reject) => { rejectLaunch = reject; }));
+    const launched = expect(runtime.launch({ platform: 'android' })).rejects.toThrow('Chrome could not open');
+    await vi.waitFor(() => expect(launchBrowser).toHaveBeenCalledOnce());
+    const attached = runtime.attach({ platform: 'android' });
+    await Promise.resolve();
+    rejectLaunch(new Error('Chrome could not open'));
+    await launched;
+    await expect(attached).resolves.toMatchObject({ status: 'connected' });
+    expect(openLink).toHaveBeenCalledOnce();
+    expect(launchBrowser).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a passive Android connection without foregrounding after a concurrent launch expires', async () => {
+    const { runtime, launchBrowser, openLink } = fixture([usb]);
+    let unblock!: () => void;
+    const waiting = new Promise<void>(resolve => { unblock = resolve; });
+    const link = openLink.getMockImplementation()!;
+    openLink.mockImplementationOnce(async (...args) => {
+      await waiting;
+      return link(...args);
+    });
+    const attached = runtime.attach({ platform: 'android' });
+    await vi.waitFor(() => expect(openLink).toHaveBeenCalledOnce());
+    const deadline = Date.now() + 5_000;
+    const launched = expect(runtime.launch({ platform: 'android' }, { deadline })).rejects.toThrow('deadline exceeded');
+    await Promise.resolve();
+    vi.spyOn(Date, 'now').mockReturnValue(deadline);
+    unblock();
+    await launched;
+    await expect(attached).resolves.toMatchObject({ status: 'connected' });
+    expect(launchBrowser).not.toHaveBeenCalled();
   });
 
   it('launches Safari when its request arrives during an existing iOS WebView attachment', async () => {
@@ -132,7 +248,7 @@ describe('mobile Provider runtime', () => {
       await waiting;
       return link(...args);
     });
-    const app = runtime.launch({ platform: 'ios', attachExisting: true });
+    const app = runtime.attach({ platform: 'ios' });
     await vi.waitFor(() => expect(openLink).toHaveBeenCalledTimes(1));
     const safari = runtime.launch({ platform: 'ios' });
     unblock();
@@ -143,7 +259,7 @@ describe('mobile Provider runtime', () => {
 
   it('does not return a stale Safari connection after a concurrent detach', async () => {
     const { runtime, launchBrowser } = fixture([usb]);
-    const { browserId } = await runtime.launch({ platform: 'ios', attachExisting: true });
+    const { browserId } = await runtime.attach({ platform: 'ios' });
     let unblock!: () => void;
     launchBrowser.mockImplementationOnce(() => new Promise<void>(resolve => { unblock = resolve; }));
     const safari = runtime.launch({ platform: 'ios' });
@@ -160,7 +276,7 @@ describe('mobile Provider runtime', () => {
     const { runtime, launchBrowser, openLink } = fixture([usb], [view]);
     const form = await runtime.getLaunchForm({ variant: 'android-webview', values: {} });
     expect(form.inputSchema.properties.webview).toMatchObject({ default: view.socket, options: [{ value: view.socket, label: view.process }] });
-    const app = await runtime.launch({ platform: 'android', deviceId: usb.id, webview: view.socket });
+    const app = await runtime.attach({ platform: 'android', deviceId: usb.id, webview: view.socket });
     expect(launchBrowser).not.toHaveBeenCalled();
     expect(openLink).toHaveBeenCalledExactlyOnceWith('android', usb, expect.any(AbortSignal), view.socket);
     await expect(runtime.invokeAction({ browserId: app.browserId, action: 'tab_list', data: {} })).resolves.toEqual({

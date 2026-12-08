@@ -12,6 +12,7 @@ export interface SafariCapture {
   viewportIds: number[];
   truncated: boolean;
   hasFrames?: boolean;
+  visible?: boolean;
   error?: string;
 }
 
@@ -169,7 +170,7 @@ export function captureSafariDom(
   visit(root, -1, 0);
   registry.set(captureId, refs);
   if (registry.size > 2) registry.delete(registry.keys().next().value!);
-  return { capture: { strings, documents: [{ nodes, layout }] }, viewportIds, truncated, hasFrames };
+  return { capture: { strings, documents: [{ nodes, layout }] }, viewportIds, truncated, hasFrames, visible: document.visibilityState === 'visible' };
 }
 
 /** Serialized alongside a shared Mearl DOM action to bind it to the original live node. */

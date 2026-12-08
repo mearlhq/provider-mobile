@@ -250,7 +250,7 @@ export class NativeTouch {
       await close();
       throw error;
     }
-    const commandV = async () => {
+    const press = async (usage: number, modifiers: number[] = []) => {
       const report = (keys: number[]) => {
         const bytes = Buffer.alloc(39);
         bytes[0] = 1;
@@ -260,13 +260,15 @@ export class NativeTouch {
       };
       signal.throwIfAborted();
       try {
-        await report([0xe3]);
-        await delay(20, undefined, { signal });
-        await report([0xe3, 0x19]);
+        if (modifiers.length) {
+          await report(modifiers);
+          await delay(20, undefined, { signal });
+        }
+        await report([...modifiers, usage]);
         await delay(40, undefined, { signal });
       } finally { await report([]); }
     };
-    return { commandV, close };
+    return { press, commandV: () => press(0x19, [0xe3]), close };
   }
 
   async close() {

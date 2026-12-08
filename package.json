@@ -1,6 +1,6 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Control phone browsers and native iOS interfaces with Mearl",
   "type": "module",
   "license": "Apache-2.0",
@@ -22,16 +22,17 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "rm -rf dist/ && tsc",
+    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsc",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
-    "@mearl/browser-core": "3.3.0",
-    "@mearl/client": "3.3.0",
-    "@mearl/native-host": "3.3.0",
-    "@mearl/provider": "3.3.0",
+    "@mearl/browser-core": "3.5.0",
+    "@mearl/client": "3.5.0",
+    "@mearl/native-host": "3.5.0",
+    "@mearl/provider": "3.5.0",
+    "saxes": "6.0.0",
     "ws": "8.23.1"
   },
   "devDependencies": {
@@ -49,6 +50,10 @@
       "entry": "./dist/runtime.js",
       "browserType": {
         "name": "手机浏览器",
+        "openOperations": [
+          "launch",
+          "attach"
+        ],
         "locales": {
           "en": {
             "name": "Mobile browser"
@@ -59,7 +64,7 @@
           "列出 iPhone：mearl browser_list --local --payload '{\"provider\":\"mobile\",\"launchForm\":{\"variant\":\"ios\",\"values\":{}}}'。",
           "列出 Android 设备时将 variant 设为 android。",
           "从 discovery.launchForm.inputSchema.properties.deviceId.options 选择未禁用的设备，把 value 作为 providerOptions.deviceId。仅有一台可用设备时可省略 deviceId。",
-          "接入 iPhone：mearl browser_manage --local --payload '{\"operation\":\"launch\",\"provider\":\"mobile\",\"providerOptions\":{\"platform\":\"ios\",\"deviceId\":\"<deviceId>\"}}'。",
+          "接入 iPhone：mearl browser_manage --local --payload '{\"operation\":\"attach\",\"provider\":\"mobile\",\"providerOptions\":{\"platform\":\"ios\",\"deviceId\":\"<deviceId>\"}}'。",
           "Android App WebView 使用 android-webview 启动表单。选择设备后，把 webview.options 中的 value 作为 providerOptions.webview；App 必须开启 WebView 调试。",
           "使用 browser_manage launch 启动手机浏览器。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。",
           "用返回的 browserId 运行 mearl tab_list --browser '<browserId>'。如果 Safari 没有可调试网页，请解锁 iPhone，在 Safari 打开一个网页后再查询。",
@@ -86,10 +91,6 @@
               "minLength": 1,
               "maxLength": 128
             },
-            "attachExisting": {
-              "type": "boolean",
-              "formHidden": true
-            },
             "nativeApp": {
               "type": "boolean",
               "formHidden": true
@@ -101,7 +102,10 @@
             },
             "nativeMode": {
               "type": "string",
-              "enum": ["screen", "app"]
+              "enum": [
+                "screen",
+                "app"
+              ]
             }
           },
           "required": [
@@ -169,6 +173,34 @@
               }
             },
             {
+              "id": "android-native",
+              "title": "Android 原生界面",
+              "description": "通过 ADB 接入设备屏幕或指定的 Android App。",
+              "locales": {
+                "en": {
+                  "title": "Native Android interface",
+                  "description": "Attach the device screen or a specific Android App over ADB."
+                }
+              },
+              "values": {
+                "platform": "android",
+                "nativeApp": true
+              }
+            },
+            {
+              "id": "android-native-launch",
+              "title": "启动 Android App",
+              "locales": {
+                "en": {
+                  "title": "Launch an Android app"
+                }
+              },
+              "values": {
+                "platform": "android",
+                "nativeApp": true
+              }
+            },
+            {
               "id": "ios",
               "title": "iOS Safari",
               "description": "让 iPhone 信任这台电脑并开启 Web 检查器。如果没有可调试网页，请解锁手机并在 Safari 打开一个网页。",
@@ -191,7 +223,23 @@
                   "description": "Connect a trusted iPhone running iOS 27 or later to this Mac over USB with Developer Mode enabled."
                 }
               },
-              "values": { "platform": "ios", "nativeApp": true }
+              "values": {
+                "platform": "ios",
+                "nativeApp": true
+              }
+            },
+            {
+              "id": "ios-native-launch",
+              "title": "启动 iOS App",
+              "locales": {
+                "en": {
+                  "title": "Launch an iOS app"
+                }
+              },
+              "values": {
+                "platform": "ios",
+                "nativeApp": true
+              }
             },
             {
               "id": "ios-webview",
@@ -203,8 +251,7 @@
                 }
               },
               "values": {
-                "platform": "ios",
-                "attachExisting": true
+                "platform": "ios"
               }
             }
           ]
