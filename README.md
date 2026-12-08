@@ -1,4 +1,4 @@
-# 手机浏览器 Provider
+# 手机 Provider
 
 [简体中文](README.md) | [English](README.en.md)
 
@@ -31,7 +31,7 @@ Safari 和可检查的 App WebView 使用模拟器自带的 Web Inspector。原�
 
 ## 浏览器管理器
 
-打开「浏览器管理器 → 新增 → 手机浏览器」，选择 Android Chrome、iOS Safari 或对应系统的 App WebView。只有一台可接入设备时会自动选中。设备列表标注连接方式，并提示尚未授权的 Android 设备。接入 App WebView 前，在手机上打开目标网页。完成调试后，从对应实例的菜单选择「断开接入」。
+打开「浏览器管理器 → 新增 → 手机设备」，选择 Android Chrome、iOS Safari、App WebView 或原生界面。只有一台可接入设备时会自动选中。设备列表标注连接方式，并提示尚未授权的 Android 设备。接入 App WebView 前，在手机上打开目标网页。完成调试后，从对应实例的菜单选择「断开接入」。
 
 ## CLI 和 Agent
 

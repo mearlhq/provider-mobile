@@ -1,7 +1,7 @@
 {
   "name": "@mearl/provider-mobile",
   "version": "0.5.0",
-  "description": "Control phone browsers and native iOS interfaces with Mearl",
+  "description": "Control mobile browsers, App WebViews, and native Android and iOS interfaces with Mearl",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
@@ -46,18 +46,18 @@
   "mearl": {
     "provider": {
       "providerId": "mobile",
-      "name": "Mobile browser",
+      "name": "Mobile",
       "protocolVersion": 3,
       "entry": "./dist/runtime.js",
       "browserType": {
-        "name": "手机浏览器",
+        "name": "手机设备",
         "openOperations": [
           "launch",
           "attach"
         ],
         "locales": {
           "en": {
-            "name": "Mobile browser"
+            "name": "Mobile"
           }
         },
         "documentationUrl": "https://github.com/mearlhq/provider-mobile#readme",
@@ -66,10 +66,10 @@
           "列出 Android 设备时将 variant 设为 android。",
           "从 discovery.launchForm.inputSchema.properties.deviceId.options 选择未禁用的设备，把 value 作为 providerOptions.deviceId。仅有一台可用设备时可省略 deviceId。",
           "接入 iPhone：mearl browser_manage --local --payload '{\"operation\":\"attach\",\"provider\":\"mobile\",\"providerOptions\":{\"platform\":\"ios\",\"deviceId\":\"<deviceId>\"}}'。",
-          "Android App WebView 使用 android-webview 启动表单。选择设备后，把 webview.options 中的 value 作为 providerOptions.webview；App 必须开启 WebView 调试。",
-          "使用 browser_manage launch 启动手机浏览器。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。本机 Xcode 模拟器在 iOS 设备列表中标注为 Simulator。",
+          "接入原生界面或 App 时传入 nativeApp: true（可选 appId 与 url）；Android App WebView 使用 android-webview 启动表单并传入 webview。",
+          "使用 browser_manage launch 启动手机浏览器或原生 App。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。本机 Xcode 模拟器在 iOS 设备列表中标注为 Simulator。",
           "用返回的 browserId 运行 mearl tab_list --browser '<browserId>'。如果 Safari 没有可调试网页，请解锁 iPhone，在 Safari 打开一个网页后再查询。",
-          "调试结束使用 browser_manage detach 断开，保留手机浏览器和标签页。"
+          "调试结束使用 browser_manage detach 断开，保留手机上的 App、浏览器和标签页。"
         ],
         "inputSchema": {
           "type": "object",

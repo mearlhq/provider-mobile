@@ -1,4 +1,4 @@
-# Mobile browser Provider
+# Mobile Provider
 
 [简体中文](README.md) | [English](README.en.md)
 
@@ -31,7 +31,7 @@ Native and web connections to the same simulator share the test process. Detachi
 
 ## Browser Manager
 
-Open **Browser Manager → New → Mobile browser** and choose Android Chrome, iOS Safari, an App WebView, or a native interface. If exactly one device is ready, it is selected automatically. The list shows the connection type and flags Android devices awaiting authorization. Open the app's page on the phone before connecting to its WebView. When you finish debugging, choose **Detach** from the instance menu.
+Open **Browser Manager → New → Mobile** and choose Android Chrome, iOS Safari, an App WebView, or a native interface. If exactly one device is ready, it is selected automatically. The list shows the connection type and flags Android devices awaiting authorization. Open the app's page on the phone before connecting to its WebView. When you finish debugging, choose **Detach** from the instance menu.
 
 ## CLI and agents
 
