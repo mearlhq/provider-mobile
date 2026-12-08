@@ -21,6 +21,14 @@ npx @mearl/setup provider install @mearl/provider-mobile
 
 Android 工具安装在其他位置时，用 `MEARL_ANDROID_ADB` 指定可执行文件的绝对路径。
 
+### iOS 模拟器
+
+在 Mac 上完成 Xcode 的首次启动设置，并安装 iOS Simulator runtime。Mobile Provider 会在原有的 iOS 设备列表中标注 `Simulator`。`launch` 可以先启动已关机的模拟器，CLI 可为冷启动预留 `--timeout 120`。接入已有的 Safari、WebView 或原生界面时，请先启动模拟器并打开目标。
+
+Safari 和可检查的 App WebView 使用模拟器自带的 Web Inspector。原生界面、可信触摸和键盘输入使用 Xcode 的 XCTest，需要 iOS 17 或更新版本的模拟器。首次需要 XCTest 时，Provider 会自动构建 Runner，CLI 可预留 `--timeout 90`。产物缓存在 `~/Library/Caches/mearl/ios-simulator`，同一台 Mac 上的模拟器可共用。缓存缺失或 Runner 源码、Xcode、SDK 变更时会重新构建。
+
+同一模拟器上的原生和网页接入共用测试进程。断开最后一个使用它的接入时，测试进程会退出，模拟器与 App 会保持运行。下次接入可直接启动缓存中的 Runner。
+
 ## 浏览器管理器
 
 打开「浏览器管理器 → 新增 → 手机浏览器」，选择 Android Chrome、iOS Safari 或对应系统的 App WebView。只有一台可接入设备时会自动选中。设备列表标注连接方式，并提示尚未授权的 Android 设备。接入 App WebView 前，在手机上打开目标网页。完成调试后，从对应实例的菜单选择「断开接入」。
@@ -91,7 +99,7 @@ Safari 若把附件交给系统下载，Provider 可以从已同步到 Mac 的 [
 
 ### iOS 原生界面
 
-在 macOS 上用 USB 接入已信任本机的 iOS 27 或更新版本设备。开关关闭时，Provider 会先尝试显示开发者模式开关，再提示到「设置 → 隐私与安全性 → 开发者模式」打开，并在重启后确认。缺少镜像时，Provider 会自动下载并校验 Cryptex1 开发者镜像，向 Apple 获取该设备的签名，并通过 USB 挂载。首次挂载需要网络连接，可在开发者服务已就绪时直接接入。
+真机在 macOS 上使用 USB 接入已信任本机的 iOS 27 或更新版本设备。开关关闭时，Provider 会先尝试显示开发者模式开关，再提示到「设置 → 隐私与安全性 → 开发者模式」打开，并在重启后确认。缺少镜像时，Provider 会自动下载并校验 Cryptex1 开发者镜像，向 Apple 获取该设备的签名，并通过 USB 挂载。首次挂载需要网络连接，可在开发者服务已就绪时直接接入。模拟器使用相同的操作入口，传入其 `deviceId`。
 
 ```sh
 mearl browser_manage --local --timeout 180 --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
@@ -102,9 +110,9 @@ mearl page_screenshot --browser '<browserId>' --payload '{"tabId":1}' --output s
 
 `page_snapshot` 读取 iPhone 的无障碍树。竖屏时，可用 `page_click` 点击当前快照中带 `@eN` 的控件，也可按视口坐标点击、拖动或滚动。取过截图后，坐标输入沿用当前截图的像素尺寸。用 `page_type` 的控件引用或 `selector: ":focus"` 输入，设置 `clearFirst: true` 可替换已有文字。常用键使用 `page_press`，界面等待使用 `page_wait`。用 `launch` 加 `appId` 启动原生 App。用 `attach` 加 `appId` 接入前台 App，省略 `appId` 时接入设备屏幕。`detach` 保留 App。由 Provider 启动的 App 实例可用 `close` 退出。
 
-如需启动 App 后继续控制当前设备屏幕，同时传入 `nativeMode: "screen"` 和 `appId`。此模式由 CoreDevice 打开指定 App，控制范围是设备屏幕。用 `detach` 断开连接。
+如需启动 App 后继续控制当前设备屏幕，同时传入 `nativeMode: "screen"` 和 `appId`。Provider 会打开指定 App，控制范围是设备屏幕。用 `detach` 断开连接。
 
-`page_type` 临时使用系统剪贴板，并通过无障碍树确认输入。若 App 隐藏或改写输入，Mearl 可能提示结果无法确认。此时先检查界面，再决定是否重试。
+`page_type` 在真机上临时使用系统剪贴板，在模拟器上使用 XCTest 输入。两条路径都通过无障碍树确认输入。若 App 隐藏或改写输入，Mearl 可能提示结果无法确认。此时先检查界面，再决定是否重试。
 
 ### Android 原生界面
 
@@ -126,7 +134,7 @@ mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
 mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true,"appId":"com.example.app","url":"exampleapp://detail/123"}}'
 ```
 
-Android 使用 `platform: "android"`，`appId` 填包名。iOS 的 `appId` 填 Bundle ID，链接通过现有 CoreDevice 连接传递。使用目标 App 能处理的完整链接。App 已经在前台时也会收到链接，具体页面由 App 路由决定，可用截图或快照确认。
+Android 使用 `platform: "android"`，`appId` 填包名。iOS 的 `appId` 填 Bundle ID，真机通过 CoreDevice 传递链接，模拟器使用 `simctl openurl`。使用目标 App 能处理的完整链接。App 已经在前台时也会收到链接，具体页面由 App 路由决定，可用截图或快照确认。
 
 ### 原生 App 和网页之间切换
 
@@ -146,3 +154,5 @@ npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to
 ## 致谢
 
 感谢 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 和 [iphone-cli](https://github.com/HyunSeob/iphone-cli) 为 iOS 设备通信、网页调试和原生操作提供实现参考，[Pinky](https://github.com/DIYgod/pinky/blob/fc9b5e6ea400/internal/driver/ios/apps.go#L631-L657) 为 CoreDevice 的 URL 参数提供参考，以及 [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) 提供 Apple 开发者镜像的下载镜像。
+
+[inspect-webkit](https://github.com/EvanBacon/inspect-webkit) 提供了模拟器 Web Inspector 传输的参考，[Appium WebDriverAgent](https://github.com/appium/appium-ios/tree/main/packages/webdriveragent) 提供了 XCTest 多屏幕手势的参考。

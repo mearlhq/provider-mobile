@@ -1,14 +1,20 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { executable, type Phone } from './devices.js';
+import { executable, type Phone, type Platform } from './devices.js';
+import { bootSimulator, safariBundle, simctl } from './ios/simulator.js';
 
 const exec = promisify(execFile);
 export async function launchPhoneBrowser(
-  _platform: 'android',
+  platform: Platform,
   phone: Phone,
   signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted();
+  if (platform === 'ios') {
+    await bootSimulator(phone, signal);
+    await simctl(['launch', phone.id, safariBundle], signal);
+    return;
+  }
   try {
     const args = ['-s', phone.id, 'shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN',
       '-c', 'android.intent.category.LAUNCHER', '-p', 'com.android.chrome'];

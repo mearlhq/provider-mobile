@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { discoverPhones, parseAdbDevices } from '../devices.js';
 import { listMuxDevices } from '../ios/usb.js';
+import { discoverSimulators } from '../ios/simulator.js';
 
 vi.mock('../ios/usb.js', () => ({ listMuxDevices: vi.fn() }));
+vi.mock('../ios/simulator.js', () => ({ discoverSimulators: vi.fn(async () => []) }));
 
 describe('phone discovery', () => {
   it('distinguishes USB, ADB mDNS, TCP and blocked devices', () => {
@@ -61,5 +63,13 @@ describe('phone discovery', () => {
     await expect(discoverPhones('ios')).resolves.toMatchObject({
       problem: { code: 'DISCOVERY_FAILED' },
     });
+  });
+
+  it('discovers a booted simulator when the physical-device service is unavailable', async () => {
+    const simulator = { id: 'A1B2C3D4-E5F6-0000-0000-123456789ABC', name: 'iPhone Simulator',
+      connection: 'simulator', status: 'ready' } as const;
+    vi.mocked(listMuxDevices).mockRejectedValueOnce(new Error('usbmuxd is unavailable'));
+    vi.mocked(discoverSimulators).mockResolvedValueOnce([simulator]);
+    await expect(discoverPhones('ios')).resolves.toEqual({ platform: 'ios', devices: [simulator] });
   });
 });

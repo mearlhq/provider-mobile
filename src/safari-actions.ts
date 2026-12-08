@@ -123,8 +123,9 @@ export class SafariActions {
     private readonly nativeAccess?: SafariNativeAccess,
     private readonly systemDownloads?: { directory?: string; picker?: OpenSafariPickerSession },
     private readonly headerRules?: SafariHeaderRuleControl,
+    private readonly simulator = false,
   ) {
-    this.tabs = new SafariTabs(connection, bridge);
+    this.tabs = new SafariTabs(connection, bridge, simulator);
   }
 
   usesNative(request: Request) {
@@ -356,7 +357,7 @@ export class SafariActions {
       return { selector, ref, frameId: ref?.frameId ?? frameId, marker: `Mearl touch ${randomUUID()}` };
     });
     const now = Date.now();
-    const deadline = Math.min(now + 15_000, request.deadline ?? Infinity);
+    const deadline = Math.min(now + (this.simulator ? 45_000 : 15_000), request.deadline ?? Infinity);
     if (deadline <= now) throw new PageActionPreconditionError('The Safari touch deadline passed before dispatch.');
     const scopedRequest = { ...request, deadline };
     const { bundleId, verify } = await this.nativePage(scopedRequest, false);

@@ -9,10 +9,11 @@ import { DeviceTunnel } from './tunnel.js';
 import { Lockdown, listUsbDevices } from './usb.js';
 import { pasteViaClipboard } from './clipboard.js';
 import { DeviceServices } from './xpc.js';
+import { discoverSimulators } from './simulator.js';
 
 export const nativePhoneHelp = {
-  en: 'Connect an unlocked iPhone running iOS 27 or later by USB and tap Trust on the iPhone.',
-  zh: '请通过 USB 连接运行 iOS 27 或更新版本的 iPhone，解锁后在手机上点按「信任」。',
+  en: 'Boot an iOS Simulator in Xcode, or connect an unlocked iPhone running iOS 27 or later by USB and tap Trust.',
+  zh: '请在 Xcode 中启动 iOS 模拟器，或通过 USB 连接运行 iOS 27 或更新版本的 iPhone，解锁后点按「信任」。',
 };
 
 export async function discoverNativePhones(): Promise<Discovery> {
@@ -20,11 +21,13 @@ export async function discoverNativePhones(): Promise<Discovery> {
     code: 'DISCOVERY_FAILED',
     message: { en: 'Native iPhone control currently requires macOS.', zh: 'iPhone 原生界面控制目前需要 macOS。' },
   } };
+  const simulators = await discoverSimulators(17);
   try {
     const devices: Phone[] = (await listUsbDevices()).map(({ id }) =>
       ({ id, name: 'iPhone / iPad', connection: 'usb', status: 'ready' }));
-    return { platform: 'ios', devices };
+    return { platform: 'ios', devices: [...devices, ...simulators] };
   } catch {
+    if (simulators.length) return { platform: 'ios', devices: simulators };
     return { platform: 'ios', devices: [], problem: { code: 'DISCOVERY_FAILED', message: nativePhoneHelp } };
   }
 }

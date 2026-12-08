@@ -149,6 +149,7 @@ export interface Rect { x: number; y: number; width: number; height: number }
 
 export interface AxNode {
   id: string;
+  identifier?: string;
   pid: number;
   label: string;
   role: string;

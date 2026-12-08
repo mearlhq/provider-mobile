@@ -1,14 +1,16 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { listMuxDevices } from './ios/usb.js';
+import { discoverSimulators } from './ios/simulator.js';
 
 export type Platform = 'android' | 'ios';
 
 export interface Phone {
   id: string;
   name: string;
-  connection: 'usb' | 'wifi' | 'unknown';
+  connection: 'usb' | 'wifi' | 'unknown' | 'simulator';
   status: 'ready' | 'unauthorized' | 'offline';
+  booted?: boolean;
 }
 
 export interface Message {
@@ -34,8 +36,8 @@ export const phoneHelp: Record<Platform, Message> = {
     zh: '请连接 Android 手机，在手机上允许 USB 调试，或通过 adb pair 完成无线配对。',
   },
   ios: {
-    en: 'Connect the iPhone and tap Trust. For Wi-Fi, enable network connections while the phone is connected.',
-    zh: '请连接 iPhone 并在手机上点按「信任」。使用 Wi-Fi 前，请在有线连接时开启网络连接。',
+    en: 'Boot a simulator in Xcode, or connect an iPhone and tap Trust. For Wi-Fi, enable network connections while the phone is connected.',
+    zh: '请在 Xcode 中启动模拟器，或连接 iPhone 并点按「信任」。使用 Wi-Fi 前，请在有线连接时开启网络连接。',
   },
 };
 
@@ -85,11 +87,14 @@ export async function discoverPhones(
       return { platform, devices: parseAdbDevices(await run(executable('android'), ['devices', '-l'])) };
 
     const devices = new Map<string, Phone>();
-    for (const { id, connection } of await listMuxDevices()) {
+    const [simulators, mux] = await Promise.allSettled([discoverSimulators(), listMuxDevices()]);
+    const local = simulators.status === 'fulfilled' ? simulators.value : [];
+    if (mux.status === 'rejected' && !local.length) throw mux.reason;
+    for (const { id, connection } of mux.status === 'fulfilled' ? mux.value : []) {
       if (!devices.has(id) || connection === 'usb')
         devices.set(id, { id, connection, name: 'iPhone / iPad', status: 'ready' });
     }
-    return { platform, devices: [...devices.values()] };
+    return { platform, devices: [...devices.values(), ...local] };
   } catch (error) {
     const missing = platform === 'android' && (error as NodeJS.ErrnoException).code === 'ENOENT';
     return {

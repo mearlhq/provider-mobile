@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Phone } from '../devices.js';
 import { binaryPlist, parsePlist, record, type Plist, type PlistRecord } from './plist.js';
-import { listMuxDevices, Lockdown, type ByteStream } from './usb.js';
+import { listMuxDevices, Lockdown, SocketStream, type ByteStream } from './usb.js';
+import { safariBundle, simulatorInspectorSocket, simulatorProcesses } from './simulator.js';
 
-const safariBundle = 'com.apple.mobilesafari';
 const pageTypes = new Set(['WIRTypeWeb', 'WIRTypeWebPage', 'WIRTypePage']);
 const messageLimit = 16 * 1024 * 1024;
 
@@ -58,15 +59,24 @@ export class WebInspector {
   private refreshedAt = 0;
   readonly events = new EventEmitter();
 
-  constructor(private readonly stream: ByteStream) {}
+  constructor(private readonly stream: ByteStream, private readonly simulator?: string) {}
 
   static async open(phone: Phone, signal: AbortSignal) {
+    if (phone.connection === 'simulator') {
+      const path = await simulatorInspectorSocket(phone.id, signal);
+      return this.startStream(new SocketStream(createConnection({ path })), signal, phone.id);
+    }
     const lock = await openLockdown(phone, signal);
+    try { return await this.startStream(await lock.service('com.apple.webinspector', signal), signal); }
+    finally { lock.close(); }
+  }
+
+  private static async startStream(stream: ByteStream, signal: AbortSignal, simulator?: string) {
+    const inspector = new WebInspector(stream, simulator);
     try {
-      const inspector = new WebInspector(await lock.service('com.apple.webinspector', signal));
-      try { await inspector.start(signal); return inspector; }
-      catch (error) { inspector.close(); throw error; }
-    } finally { lock.close(); }
+      await inspector.start(signal);
+      return inspector;
+    } catch (error) { inspector.close(); throw error; }
   }
 
   get active() { return !this.lifetime.signal.aborted; }
@@ -133,7 +143,18 @@ export class WebInspector {
 
   private async register(id: string, info: PlistRecord) {
     const app = this.apps.get(id);
-    this.apps.set(id, { bundle: string(info.WIRApplicationBundleIdentifierKey) ?? app?.bundle,
+    let bundle = string(info.WIRApplicationBundleIdentifierKey) ?? app?.bundle;
+    if (this.simulator && bundle?.startsWith('process-')) {
+      // Some simulator apps are reported by executable name. Match the Inspector's PID to this simulator.
+      const pid = Number(/^PID:(\d+)$/.exec(id)?.[1]);
+      if (app?.bundle && !app.bundle.startsWith('process-')) bundle = app.bundle;
+      else if (pid) {
+        const apps = await simulatorProcesses(this.simulator,
+          AbortSignal.any([AbortSignal.timeout(2000), this.lifetime.signal])).catch(() => []);
+        bundle = apps.find(process => process.pid === pid)?.bundleId ?? bundle;
+      }
+    }
+    this.apps.set(id, { bundle,
       name: string(info.WIRApplicationNameKey) ?? app?.name, pages: app?.pages ?? new Map() });
     if (app) return;
     await this.listApp(id);

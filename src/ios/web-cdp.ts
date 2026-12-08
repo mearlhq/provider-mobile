@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { safariBundle, simctl } from './simulator.js';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -792,14 +793,19 @@ export async function serveWebInspector(inspector: WebInspector) {
 }
 
 export async function openIosWebCdp(phone: Phone, signal: AbortSignal) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(9000)]);
+  // On a cold Simulator the socket can be present before Safari's inspection service has started.
+  const simulator = phone.connection === 'simulator';
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(simulator ? 35_000 : 9000)]);
   const inspector = await WebInspector.open(phone, deadline);
   const assertion = new AbortController();
   inspector.events.once('closed', () => assertion.abort());
   try {
     const cdp = await serveWebInspector(inspector);
-    void holdIosInspectorAwake(phone, assertion.signal);
-    return { ...cdp, launchSafari: (signal: AbortSignal) => inspector.launchSafari(AbortSignal.any([signal, AbortSignal.timeout(8000)])), async dispose() {
+    if (!simulator) void holdIosInspectorAwake(phone, assertion.signal);
+    return { ...cdp, launchSafari: async (signal: AbortSignal) => {
+      if (simulator) await simctl(['launch', phone.id, safariBundle], signal);
+      else await inspector.launchSafari(AbortSignal.any([signal, AbortSignal.timeout(8000)]));
+    }, async dispose() {
       assertion.abort();
       try { await cdp.dispose(); }
       finally { inspector.close(); }

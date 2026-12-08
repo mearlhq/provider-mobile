@@ -17,6 +17,7 @@ export class SafariTabs {
   constructor(
     private readonly connection: BrowserConnection,
     private readonly bridge?: SafariBridge,
+    private readonly simulator = false,
   ) {}
 
   async list(request: Request): Promise<Listing> {
@@ -24,7 +25,8 @@ export class SafariTabs {
     if (!Array.isArray(listing?.tabs)) return listing;
     if (!listing.tabs.length) return {
       ...listing,
-      hint: 'Unlock the iPhone and open a webpage in Safari or an App WebView that enables inspection. Make sure Safari Web Inspector is enabled.',
+      hint: this.simulator ? 'Open a webpage in Simulator Safari or an inspectable App WebView, then run tab_list again.'
+        : 'Unlock the iPhone and open a webpage in Safari or an App WebView that enables inspection. Make sure Safari Web Inspector is enabled.',
     };
     const targets = await this.bridge?.listTargets().catch(() => []) ?? [];
     const deadline = Math.min(request.deadline ?? Infinity, Date.now() + 1_500);

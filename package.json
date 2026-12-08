@@ -17,6 +17,7 @@
   },
   "files": [
     "dist",
+    "native/ios-simulator",
     "README.md",
     "README.en.md",
     "LICENSE"
@@ -66,7 +67,7 @@
           "从 discovery.launchForm.inputSchema.properties.deviceId.options 选择未禁用的设备，把 value 作为 providerOptions.deviceId。仅有一台可用设备时可省略 deviceId。",
           "接入 iPhone：mearl browser_manage --local --payload '{\"operation\":\"attach\",\"provider\":\"mobile\",\"providerOptions\":{\"platform\":\"ios\",\"deviceId\":\"<deviceId>\"}}'。",
           "Android App WebView 使用 android-webview 启动表单。选择设备后，把 webview.options 中的 value 作为 providerOptions.webview；App 必须开启 WebView 调试。",
-          "使用 browser_manage launch 启动手机浏览器。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。",
+          "使用 browser_manage launch 启动手机浏览器。Android 需要 ADB 授权，iPhone 需要信任电脑并开启 Safari Web Inspector。本机 Xcode 模拟器在 iOS 设备列表中标注为 Simulator。",
           "用返回的 browserId 运行 mearl tab_list --browser '<browserId>'。如果 Safari 没有可调试网页，请解锁 iPhone，在 Safari 打开一个网页后再查询。",
           "调试结束使用 browser_manage detach 断开，保留手机浏览器和标签页。"
         ],
@@ -213,10 +214,10 @@
             {
               "id": "ios",
               "title": "iOS Safari",
-              "description": "让 iPhone 信任这台电脑并开启 Web 检查器。如果没有可调试网页，请解锁手机并在 Safari 打开一个网页。",
+              "description": "选择本机 iOS 模拟器，或接入已信任这台电脑且开启 Web 检查器的 iPhone。",
               "locales": {
                 "en": {
-                  "description": "Trust this computer and enable Web Inspector. If no pages are available, unlock the iPhone and open a webpage in Safari."
+                  "description": "Choose a local iOS Simulator or a trusted iPhone with Web Inspector enabled."
                 }
               },
               "values": {
@@ -226,11 +227,11 @@
             {
               "id": "ios-native",
               "title": "iOS 原生界面",
-              "description": "通过 USB 接入已信任此 Mac 且已开启开发者模式的 iOS 27 或更新版本设备。",
+              "description": "接入已启动的 iOS 模拟器，或通过 USB 接入已信任此 Mac 且已开启开发者模式的 iOS 27 或更新版本真机。",
               "locales": {
                 "en": {
                   "title": "Native iOS interface",
-                  "description": "Connect a trusted iPhone running iOS 27 or later to this Mac over USB with Developer Mode enabled."
+                  "description": "Attach to a booted iOS Simulator, or connect a trusted iPhone running iOS 27 or later over USB with Developer Mode enabled."
                 }
               },
               "values": {
@@ -254,10 +255,10 @@
             {
               "id": "ios-webview",
               "title": "iOS App WebView",
-              "description": "在手机上打开 App 的目标网页，接入已开放的 Web Inspector 页面。",
+              "description": "在 iPhone 或模拟器上打开 App 的目标网页，接入已开放的 Web Inspector 页面。",
               "locales": {
                 "en": {
-                  "description": "Open the app's page on the iPhone, then connect to its inspectable WebView."
+                  "description": "Open the app's page on the iPhone or Simulator, then connect to its inspectable WebView."
                 }
               },
               "values": {

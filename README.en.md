@@ -21,6 +21,14 @@ Install the tools for your platform:
 
 If adb is installed in a custom location, set `MEARL_ANDROID_ADB` to its absolute path.
 
+### iOS Simulator
+
+Complete Xcode's first-run setup on the Mac and install an iOS Simulator runtime. Mobile Provider labels simulators as `Simulator` in the existing iOS device list. `launch` can boot a shut-down simulator first. Allow `--timeout 120` for a cold boot from the CLI. Before attaching to Safari, a WebView, or the native interface, boot the simulator and open the target.
+
+Safari and inspectable app WebViews use the simulator's built-in Web Inspector. Native snapshots and trusted touch and keyboard input use Xcode's XCTest and require an iOS 17 or later simulator. The Provider builds the Runner the first time it needs XCTest. Allow `--timeout 90` from the CLI for the first build. The build products are cached in `~/Library/Caches/mearl/ios-simulator` and shared by simulators on the same Mac. A missing cache or changes to the Runner's source, Xcode, or the SDK trigger a build.
+
+Native and web connections to the same simulator share the test process. Detaching the last connection that uses it stops the test process and keeps the simulator and app running. The next connection can start the cached Runner directly.
+
 ## Browser Manager
 
 Open **Browser Manager → New → Mobile browser** and choose Android Chrome, iOS Safari, an App WebView, or a native interface. If exactly one device is ready, it is selected automatically. The list shows the connection type and flags Android devices awaiting authorization. Open the app's page on the phone before connecting to its WebView. When you finish debugging, choose **Detach** from the instance menu.
@@ -91,7 +99,7 @@ For an attachment handed to Safari system downloads, set `MEARL_IOS_SAFARI_DOWNL
 
 ### Native iOS interface
 
-Connect a trusted iPhone running iOS 27 or later to a Mac via USB. If Developer Mode is disabled, the Provider tries to reveal the switch before prompting you to turn it on under Settings → Privacy & Security → Developer Mode and confirm after restarting. If the image is missing, the Provider downloads and verifies the Cryptex1 developer image, requests a device-specific signature from Apple, and mounts it over USB. First-time mounting requires network access. The Provider can attach directly when the developer services are already available.
+For a physical device, connect a trusted iPhone running iOS 27 or later to a Mac via USB. If Developer Mode is disabled, the Provider tries to reveal the switch before prompting you to turn it on under Settings → Privacy & Security → Developer Mode and confirm after restarting. If the image is missing, the Provider downloads and verifies the Cryptex1 developer image, requests a device-specific signature from Apple, and mounts it over USB. First-time mounting requires network access. The Provider can attach directly when the developer services are already available. For a simulator, use the same actions with its `deviceId`.
 
 ```sh
 mearl browser_manage --local --timeout 180 --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
@@ -102,9 +110,9 @@ mearl page_screenshot --browser '<browserId>' --payload '{"tabId":1}' --output s
 
 `page_snapshot` reads the iPhone accessibility tree. In portrait orientation, use the current snapshot’s `@eN` references to click controls, or use viewport points for clicks and drags. After taking a screenshot, coordinate input uses screenshot pixels. Use a field ref or `:focus` with `page_type` and set `clearFirst: true` to replace the value. Use `page_press` for common keys and `page_wait` to wait for a control. Use `launch` with `appId` to start an app. Use `attach` with `appId` to connect to the foreground app, or omit `appId` to attach to the device screen. `detach` leaves the App running. `close` can quit an App that the Provider started.
 
-To open an App before controlling the current device screen, pass both `nativeMode: "screen"` and `appId`. CoreDevice opens the requested App and the instance controls the device screen. Use `detach` to disconnect.
+To open an App before controlling the current device screen, pass both `nativeMode: "screen"` and `appId`. The Provider opens the requested App and the instance controls the device screen. Use `detach` to disconnect.
 
-`page_type` temporarily uses the system clipboard and confirms the input through the accessibility tree. If the App hides or reformats the text, Mearl may report that it could not confirm the result. Check the screen before retrying.
+`page_type` uses the system clipboard on a physical iPhone and XCTest typing on a simulator. It confirms the input through the accessibility tree. If the App hides or reformats the text, Mearl may report that it could not confirm the result. Check the screen before retrying.
 
 ### Native Android interface
 
@@ -120,7 +128,7 @@ The Android and iOS app launch forms have an optional Launch URL field. In the C
 mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true,"appId":"com.example.app","url":"exampleapp://detail/123"}}'
 ```
 
-On Android, use `platform: "android"` and the app's package name as `appId`. On iOS, use the bundle ID. The Provider sends the URL over the existing CoreDevice connection. Pass a complete URL the target app handles. The app also receives the URL when already in the foreground. Its routing determines which page opens. Use a screenshot or snapshot to verify the result.
+On Android, use `platform: "android"` and the app's package name as `appId`. On iOS, use the bundle ID. The Provider sends the URL via CoreDevice on a physical iPhone and via `simctl openurl` on a simulator. Pass a complete URL the target app handles. The app also receives the URL when already in the foreground. Its routing determines which page opens. Use a screenshot or snapshot to verify the result.
 
 ### Switching between native and web targets
 
@@ -140,3 +148,5 @@ npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to
 ## Acknowledgments
 
 Thanks to [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) and [iphone-cli](https://github.com/HyunSeob/iphone-cli) for reference implementations of iOS device communication, web inspection, and native interactions, to [Pinky](https://github.com/DIYgod/pinky/blob/fc9b5e6ea400/internal/driver/ios/apps.go#L631-L657) for documenting the CoreDevice URL parameter, and to [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) for mirroring Apple's developer image assets.
+
+[inspect-webkit](https://github.com/EvanBacon/inspect-webkit) provided a reference for the Simulator Web Inspector transport, and [Appium WebDriverAgent](https://github.com/appium/appium-ios/tree/main/packages/webdriveragent) provided a reference for XCTest gestures across displays.

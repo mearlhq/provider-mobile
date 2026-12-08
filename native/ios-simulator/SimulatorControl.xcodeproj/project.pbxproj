@@ -1,0 +1,73 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  objectVersion = 56;
+  objects = {
+    000000000000000000000001 = {
+      isa = PBXProject; mainGroup = 000000000000000000000002;
+      buildConfigurationList = 000000000000000000000007;
+      compatibilityVersion = "Xcode 14.0";
+      targets = (000000000000000000000003);
+    };
+    000000000000000000000002 = {
+      isa = PBXGroup; sourceTree = "<group>";
+      children = (000000000000000000000005, 000000000000000000000006, 00000000000000000000000C, 00000000000000000000000D);
+    };
+    000000000000000000000003 = {
+      isa = PBXNativeTarget; name = SimulatorControl; productName = SimulatorControl;
+      productType = "com.apple.product-type.bundle.ui-testing";
+      productReference = 000000000000000000000006;
+      buildConfigurationList = 000000000000000000000008;
+      buildPhases = (000000000000000000000004);
+    };
+    000000000000000000000004 = {
+      isa = PBXSourcesBuildPhase; buildActionMask = 2147483647;
+      files = (00000000000000000000000B, 00000000000000000000000E); runOnlyForDeploymentPostprocessing = 0;
+    };
+    000000000000000000000005 = {
+      isa = PBXFileReference; lastKnownFileType = sourcecode.swift;
+      path = SimulatorControl.swift; sourceTree = "<group>";
+    };
+    000000000000000000000006 = {
+      isa = PBXFileReference; explicitFileType = wrapper.cfbundle;
+      path = SimulatorControl.xctest; sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    000000000000000000000007 = {
+      isa = XCConfigurationList; buildConfigurations = (000000000000000000000009);
+      defaultConfigurationName = Debug; defaultConfigurationIsVisible = 0;
+    };
+    000000000000000000000008 = {
+      isa = XCConfigurationList; buildConfigurations = (00000000000000000000000A);
+      defaultConfigurationName = Debug; defaultConfigurationIsVisible = 0;
+    };
+    000000000000000000000009 = { isa = XCBuildConfiguration; name = Debug; buildSettings = {}; };
+    00000000000000000000000A = {
+      isa = XCBuildConfiguration; name = Debug;
+      buildSettings = {
+        ALWAYS_SEARCH_USER_PATHS = NO;
+        CLANG_ENABLE_OBJC_ARC = YES;
+        GENERATE_INFOPLIST_FILE = YES;
+        IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+        ONLY_ACTIVE_ARCH = YES;
+        PRODUCT_BUNDLE_IDENTIFIER = org.mearl.SimulatorControl;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        SDKROOT = iphonesimulator;
+        SUPPORTED_PLATFORMS = iphonesimulator;
+        SWIFT_OBJC_BRIDGING_HEADER = SimulatorTouch.h;
+        SWIFT_VERSION = 5.0;
+        TARGETED_DEVICE_FAMILY = "1,2";
+      };
+    };
+    00000000000000000000000B = { isa = PBXBuildFile; fileRef = 000000000000000000000005; };
+    00000000000000000000000C = {
+      isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc;
+      path = SimulatorTouch.m; sourceTree = "<group>";
+    };
+    00000000000000000000000D = {
+      isa = PBXFileReference; lastKnownFileType = sourcecode.c.h;
+      path = SimulatorTouch.h; sourceTree = "<group>";
+    };
+    00000000000000000000000E = { isa = PBXBuildFile; fileRef = 00000000000000000000000C; };
+  };
+  rootObject = 000000000000000000000001;
+}

@@ -70,6 +70,19 @@ afterEach(() => {
 });
 
 describe('mobile Provider runtime', () => {
+  it('launches Safari before opening the Simulator inspector and only attaches to booted devices', async () => {
+    const simulator: Phone = { id: 'sim-1', name: 'iPhone Simulator', connection: 'simulator', status: 'ready', booted: false };
+    const { runtime, launchBrowser, openLink } = fixture([simulator]);
+    const attachForm = await runtime.getLaunchForm({ variant: 'ios-webview', values: {} });
+    expect(attachForm.blocked).toBe(true);
+    await expect(runtime.attach({ platform: 'ios', deviceId: simulator.id })).rejects.toThrow('DEVICE_NOT_READY');
+    const browser = await runtime.launch({ platform: 'ios', deviceId: simulator.id });
+    expect(browser.details).toMatchObject({ connection: 'simulator' });
+    expect(launchBrowser).toHaveBeenCalledExactlyOnceWith('ios', simulator, expect.any(AbortSignal));
+    expect(launchBrowser.mock.invocationCallOrder[0]).toBeLessThan(openLink.mock.invocationCallOrder[0]);
+    await runtime.detach({ browserId: browser.browserId });
+  });
+
   it('routes native iOS instances through the existing action and close contracts', async () => {
     const { runtime, openLink, launchBrowser } = fixture([usb]);
     const invoke = vi.fn(async () => ({ clicked: true }));

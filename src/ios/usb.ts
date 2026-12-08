@@ -87,7 +87,7 @@ export class StreamBuffer {
   }
 }
 
-class SocketStream implements ByteStream {
+export class SocketStream implements ByteStream {
   private readonly input = new StreamBuffer();
   private readonly data = (bytes: Buffer) => this.input.push(bytes);
   private readonly error = (error: Error) => this.input.end(error);
