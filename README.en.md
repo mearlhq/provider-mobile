@@ -91,10 +91,10 @@ For an attachment handed to Safari system downloads, set `MEARL_IOS_SAFARI_DOWNL
 
 ### Native iOS interface
 
-Connect a trusted iPhone running iOS 27 or later to a Mac via USB. Native control uses Developer Mode and a compatible developer image. If Developer Mode is disabled, the Provider tries to reveal the switch before prompting you to turn it on under Settings → Privacy & Security → Developer Mode and confirm after restarting.
+Connect a trusted iPhone running iOS 27 or later to a Mac via USB. If Developer Mode is disabled, the Provider tries to reveal the switch before prompting you to turn it on under Settings → Privacy & Security → Developer Mode and confirm after restarting. If the image is missing, the Provider downloads and verifies the Cryptex1 developer image, requests a device-specific signature from Apple, and mounts it over USB. First-time mounting requires network access. The Provider can attach directly when the developer services are already available.
 
 ```sh
-mearl browser_manage --local --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
+mearl browser_manage --local --timeout 180 --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
 mearl tab_list --browser '<browserId>'
 mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
 mearl page_screenshot --browser '<browserId>' --payload '{"tabId":1}' --output screen.png
@@ -129,4 +129,4 @@ npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to
 
 ## Acknowledgments
 
-Thanks to [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) and [iphone-cli](https://github.com/HyunSeob/iphone-cli) for reference implementations of iOS device communication, web inspection, and native interactions.
+Thanks to [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) and [iphone-cli](https://github.com/HyunSeob/iphone-cli) for reference implementations of iOS device communication, web inspection, and native interactions, and to [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) for mirroring Apple's developer image assets.

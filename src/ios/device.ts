@@ -1,8 +1,10 @@
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { PageActionPreconditionError } from '@mearl/browser-core';
 import type { Discovery, Phone } from '../devices.js';
 import { IosAccessibility } from './accessibility.js';
 import { NativeAppService, NativeTouch, pasteboardService, screenshotService, type NativeProcess } from './core-device.js';
+import { mountDeveloperImage } from './developer-image.js';
 import { DeviceTunnel } from './tunnel.js';
 import { Lockdown, listUsbDevices } from './usb.js';
 import { pasteViaClipboard } from './clipboard.js';
@@ -34,6 +36,20 @@ const requiredServices = [
   'com.apple.coredevice.hid.universalhidservice',
 ];
 
+async function discoverServices(lockdown: Lockdown, signal: AbortSignal) {
+  let tunnel: DeviceTunnel;
+  try { tunnel = await DeviceTunnel.open(await lockdown.service(coreProxy, signal), signal); }
+  catch (error) {
+    throw new PageActionPreconditionError('Could not open the iPhone developer tunnel. Unlock the iPhone, confirm Developer Mode, and reconnect.', { cause: error });
+  }
+  try { return await DeviceServices.discover(tunnel, signal); }
+  catch (error) { tunnel.close(); throw error; }
+}
+
+function hasNativeServices(services: DeviceServices) {
+  return requiredServices.every(name => services.has(name));
+}
+
 export class IosDevice {
   readonly ax: IosAccessibility;
   readonly apps: NativeAppService;
@@ -53,7 +69,7 @@ export class IosDevice {
     const device = (await listUsbDevices(signal)).find(device => device.id === phone.id);
     if (!device) throw new PageActionPreconditionError(nativePhoneHelp.en);
     const lockdown = await Lockdown.open(device, signal);
-    let tunnel: DeviceTunnel | undefined;
+    let services: DeviceServices | undefined;
     try {
       const version = await lockdown.value('ProductVersion', signal);
       if (typeof version !== 'string' || !(Number(version.split('.')[0]) >= 27))
@@ -63,16 +79,26 @@ export class IosDevice {
         const revealed = await lockdown.revealDeveloperMode(signal).catch(() => false);
         throw new PageActionPreconditionError(`${revealed ? 'The Developer Mode switch was revealed. ' : ''}On the iPhone, open Settings → Privacy & Security → Developer Mode, enable it, and confirm after restarting.`);
       }
-      try { tunnel = await DeviceTunnel.open(await lockdown.service(coreProxy, signal), signal); }
-      catch (error) {
-        throw new PageActionPreconditionError('Could not open the iPhone developer tunnel. Unlock the iPhone, confirm Developer Mode, and reconnect.', { cause: error });
+      services = await discoverServices(lockdown, signal);
+      if (!hasNativeServices(services)) {
+        try { await mountDeveloperImage(services, signal); }
+        catch (error) {
+          const detail = error instanceof Error ? ` ${error.message}` : '';
+          throw new PageActionPreconditionError(`Could not mount the iPhone developer image.${detail}`, { cause: error });
+        }
+        // RSD advertises developer services on a fresh connection after the image is mounted.
+        for (const wait of [0, 250, 750, 1500]) {
+          services.close();
+          if (wait) await delay(wait, undefined, { signal });
+          services = await discoverServices(lockdown, signal);
+          if (hasNativeServices(services)) break;
+        }
+        if (!hasNativeServices(services))
+          throw new PageActionPreconditionError('The developer image is installed, but iOS did not expose the native accessibility and touch services. Reconnect the unlocked iPhone and try again.');
       }
-      const services = await DeviceServices.discover(tunnel, signal);
-      if (requiredServices.some(name => !services.has(name)))
-        throw new PageActionPreconditionError('The iPhone does not offer the native accessibility and touch services. Mount a Developer Disk Image compatible with its iOS version.');
       return new IosDevice(lockdown, services);
     } catch (error) {
-      tunnel?.close();
+      services?.close();
       lockdown.close();
       throw error;
     }

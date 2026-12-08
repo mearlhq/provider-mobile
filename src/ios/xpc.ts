@@ -16,10 +16,15 @@ export class XpcInt {
   constructor(readonly value: number) {}
 }
 
-export type Xpc = boolean | number | bigint | string | Buffer | null | XpcUuid | XpcInt | Xpc[] | XpcRecord;
+export class XpcFileTransfer {
+  constructor(readonly id: number, readonly bytes: Buffer) {}
+}
+
+export type Xpc = boolean | number | bigint | string | Buffer | null | XpcUuid | XpcInt | XpcFileTransfer | Xpc[] | XpcRecord;
 export type XpcRecord = { [key: string]: Xpc };
 export function xpcRecord(value: unknown): XpcRecord {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Buffer.isBuffer(value) || value instanceof XpcUuid || value instanceof XpcInt)
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Buffer.isBuffer(value) ||
+      value instanceof XpcUuid || value instanceof XpcInt || value instanceof XpcFileTransfer)
     throw new Error('Expected an iOS service dictionary.');
   return value as XpcRecord;
 }
@@ -50,6 +55,8 @@ function encode(value: Xpc): Buffer {
   if (value === null) return word(XpcType.Null);
   if (value instanceof XpcInt) return pack(XpcType.Int, wide(BigInt(value.value)));
   if (value instanceof XpcUuid) return pack(XpcType.Uuid, Buffer.from(value.text.replaceAll('-', ''), 'hex'));
+  if (value instanceof XpcFileTransfer)
+    return pack(XpcType.FileTransfer, wide(BigInt(value.id)), encode({ s: BigInt(value.bytes.length) }));
   if (typeof value === 'boolean') return pack(XpcType.Bool, word(Number(value)));
   if (typeof value === 'bigint') return pack(value < 0n ? XpcType.Int : XpcType.UInt, wide(value));
   if (typeof value === 'number') {
@@ -142,6 +149,8 @@ function increment(bytes: number) {
 }
 
 const windowSize = 16 * 1024 * 1024;
+const defaultPeerWindow = 65535;
+const maxDataFrame = 16384;
 const initialSettings = Buffer.from([0, 3, 0, 0, 0, 100, 0, 4, 1, 0, 0, 0]);
 const hostIdentity = new XpcUuid();
 
@@ -150,16 +159,26 @@ export class RemoteXpc {
   private readonly input = new Map<number, Buffer>();
   private readonly values: XpcRecord[] = [];
   private readonly window = new Map<number, number>();
+  private peerInitialWindow = defaultPeerWindow;
+  private peerConnectionWindow = defaultPeerWindow;
+  private readonly peerStreamWindows = new Map<number, number>();
+  private readonly finishedTransfers = new Set<number>();
+  private nextTransferStream = 5;
 
   private constructor(private readonly wire: ByteStream) {}
 
   static async open(wire: ByteStream, signal: AbortSignal) {
     try {
-      await wire.write(Buffer.concat([Buffer.from('PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'),
-        frame(4, 0, 0, initialSettings), frame(8, 0, 0, increment(windowSize - 65535)),
-        frame(1, 4, 1), frame(0, 0, 1, wrapper(0x1, 1n, {})), frame(1, 4, 3),
-        frame(0, 0, 1, wrapper(0x201)), frame(0, 0, 3, wrapper(0x400001))]));
       const connection = new RemoteXpc(wire);
+      const initial = wrapper(0x1, 1n, {});
+      const end = wrapper(0x201);
+      const reply = wrapper(0x400001);
+      connection.usePeerWindow(1, initial.length + end.length);
+      connection.usePeerWindow(3, reply.length);
+      await wire.write(Buffer.concat([Buffer.from('PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'),
+        frame(4, 0, 0, initialSettings), frame(8, 0, 0, increment(windowSize - defaultPeerWindow)),
+        frame(1, 4, 1), frame(0, 0, 1, initial), frame(1, 4, 3),
+        frame(0, 0, 1, end), frame(0, 0, 3, reply)]));
       while (await connection.receiveFrame(signal) !== 4) { /* Wait for HTTP/2 settings. */ }
       return connection;
     } catch (error) { wire.close(); throw error; }
@@ -170,16 +189,49 @@ export class RemoteXpc {
       Properties: { RemoteXPCVersionFlags: 0x0100000000000006n }, Services: {} });
   }
 
-  async send(value: XpcRecord, wantsReply = false) {
+  async send(value: XpcRecord, wantsReply = false, signal = AbortSignal.timeout(15_000)) {
     const payload = wrapper(wantsReply ? 0x10101 : 0x101, this.id, value);
     this.id += 2n;
-    if (payload.length > 16384) throw new Error('iOS request exceeds the supported RemoteXPC frame size.');
-    await this.wire.write(frame(0, 0, 1, payload));
+    if (payload.length > maxDataFrame) throw new Error('iOS request exceeds the supported RemoteXPC frame size.');
+    await this.writeData(1, payload, signal);
   }
 
   async request(value: XpcRecord, signal: AbortSignal) {
-    await this.send(value, true);
+    await this.send(value, true, signal);
     return this.receive(signal);
+  }
+
+  async sendFile(transfer: XpcFileTransfer, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const stream = this.nextTransferStream;
+    this.nextTransferStream += 2;
+    await this.wire.write(frame(1, 4, stream));
+    // The XPC message ID associates this stream with the file in the request.
+    await this.writeData(stream, wrapper(0x100001, BigInt(transfer.id)), signal);
+    await this.writeData(stream, transfer.bytes, signal);
+    await this.wire.write(frame(0, 1, stream));
+    this.finishedTransfers.add(stream);
+  }
+
+  private usePeerWindow(stream: number, bytes: number) {
+    this.peerConnectionWindow -= bytes;
+    this.peerStreamWindows.set(stream, (this.peerStreamWindows.get(stream) ?? this.peerInitialWindow) - bytes);
+  }
+
+  private async writeData(stream: number, bytes: Buffer, signal: AbortSignal) {
+    for (let offset = 0; offset < bytes.length;) {
+      signal.throwIfAborted();
+      const budget = Math.min(this.peerConnectionWindow, this.peerStreamWindows.get(stream) ?? this.peerInitialWindow);
+      if (budget <= 0) {
+        await this.receiveFrame(signal);
+        continue;
+      }
+      const size = Math.min(budget, maxDataFrame, bytes.length - offset);
+      const output = frame(0, 0, stream, bytes.subarray(offset, offset + size));
+      this.usePeerWindow(stream, size);
+      await this.wire.write(output);
+      offset += size;
+    }
   }
 
   async receive(signal: AbortSignal): Promise<XpcRecord> {
@@ -192,9 +244,24 @@ export class RemoteXpc {
     const body = await this.wire.read(header.readUIntBE(0, 3), signal);
     const type = header[3];
     const stream = header.readUInt32BE(5) & 0x7fffffff;
-    if (type === 4 && !(header[4] & 1)) await this.wire.write(frame(4, 1, 0));
+    if (type === 4 && !(header[4] & 1)) {
+      for (let offset = 0; offset + 6 <= body.length; offset += 6) {
+        if (body.readUInt16BE(offset) !== 4) continue;
+        const initial = body.readUInt32BE(offset + 2);
+        const change = initial - this.peerInitialWindow;
+        this.peerInitialWindow = initial;
+        for (const [id, value] of this.peerStreamWindows) this.peerStreamWindows.set(id, value + change);
+      }
+      await this.wire.write(frame(4, 1, 0));
+    }
+    if (type === 8) {
+      const increase = body.readUInt32BE() & 0x7fffffff;
+      if (stream) this.peerStreamWindows.set(stream, (this.peerStreamWindows.get(stream) ?? this.peerInitialWindow) + increase);
+      else this.peerConnectionWindow += increase;
+    }
     if (type === 6 && !(header[4] & 1)) await this.wire.write(frame(6, 1, 0, body));
-    if (type === 7 || type === 3) throw new Error(`iOS closed its RemoteXPC stream (HTTP/2 frame ${type}).`);
+    if (type === 7 || (type === 3 && !this.finishedTransfers.has(stream)))
+      throw new Error(`iOS closed its RemoteXPC stream (HTTP/2 frame ${type}).`);
     if (type === 0 && body.length) {
       const received = (this.window.get(stream) ?? 0) + body.length;
       if (received > 1024 * 1024) {

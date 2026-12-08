@@ -118,7 +118,7 @@ export class IosNative {
 
   static async open(phone: Phone, appId: string | undefined, attachOnly: boolean, signal: AbortSignal, deadline?: number,
     mode: IosNativeMode = appId ? 'app' : 'screen') {
-    const limited = withinDeadline(deadline, signal);
+    const limited = withinDeadline(deadline ?? Date.now() + 90_000, signal, 180_000);
     const device = await IosDevice.open(phone, limited);
     const native = new IosNative(phone, mode === 'app' ? appId : undefined, device);
     try {

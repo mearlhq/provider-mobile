@@ -1,9 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { pasteViaClipboard } from '../ios/clipboard.js';
 import { NativeTouch } from '../ios/core-device.js';
+import { mountDeveloperImage } from '../ios/developer-image.js';
 import { binaryPlist, parsePlist, PlistUid } from '../ios/plist.js';
 import { StreamBuffer } from '../ios/usb.js';
-import { xpcRecord, type DeviceServices, type Xpc, type XpcRecord } from '../ios/xpc.js';
+import { RemoteXpc, XpcFileTransfer, xpcRecord, type DeviceServices, type Xpc, type XpcRecord } from '../ios/xpc.js';
 
 it('round-trips signed and unsigned 64-bit plist values with Unicode and keyed archiver references', () => {
   const plist = { values: [-1, -(1n << 63n), (1n << 63n) - 1n, 1n << 63n, (1n << 64n) - 1n],
@@ -25,6 +26,47 @@ it('preserves fragmented iOS service bytes across an aborted read', async () => 
   stream.end();
   await expect(stream.read(1)).resolves.toEqual(Buffer.from('5'));
   await expect(stream.read(1)).rejects.toThrow('connection closed');
+});
+
+it('announces a file on the XPC request and sends it within the peer stream window', async () => {
+  const input = new StreamBuffer();
+  const signal = AbortSignal.timeout(5_000);
+  const write = vi.fn<(bytes: Buffer) => Promise<void>>().mockResolvedValue(undefined);
+  const announceWindow = Buffer.from('000006040000000000000400000100', 'hex');
+  input.push(announceWindow); // INITIAL_WINDOW_SIZE=256
+  const xpc = await RemoteXpc.open({ read: input.read.bind(input), write, close: () => input.end() }, signal);
+  const file = new XpcFileTransfer(1, Buffer.alloc(500, 0xa5));
+  try {
+    await xpc.send({ image: file }, true, signal);
+    const request = write.mock.calls.at(-1)![0];
+    expect(request.includes(Buffer.from('00a00100010000000000000000f00000', 'hex'))).toBe(true);
+
+    const sending = xpc.sendFile(file, signal);
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(6));
+    const grantWindow = Buffer.from('00000408000000000500000200', 'hex');
+    input.push(grantWindow); // 512 more bytes on stream 5
+    await sending;
+
+    const [headers, preamble, first, rest, end] = write.mock.calls.slice(3).map(([bytes]) => bytes);
+    expect(headers.toString('hex')).toBe('000000010400000005');
+    expect(preamble.readUInt32LE(13)).toBe(0x100001);
+    expect(preamble.readBigUInt64LE(25)).toBe(1n);
+    expect(first.readUIntBE(0, 3)).toBe(256 - 24);
+    expect(Buffer.concat([first.subarray(9), rest.subarray(9)])).toEqual(file.bytes);
+    expect(end.toString('hex')).toBe('000000000100000005');
+  } finally { xpc.close(); }
+});
+
+it('skips asset downloads and signing when the developer cryptex is already installed', async () => {
+  const request = vi.fn().mockResolvedValue({ argv: { 'remote-cryptex-array': [
+    { 'remote-cryptex-identifier': 'com.apple.MobileAsset.DDI' },
+  ] } });
+  const close = vi.fn();
+  const services = { xpc: vi.fn().mockResolvedValue({ request, close }) } as unknown as DeviceServices;
+  const signal = new AbortController().signal;
+  await mountDeveloperImage(services, signal);
+  expect(request).toHaveBeenCalledExactlyOnceWith({ routine: 'copy-installed', argv: {} }, signal);
+  expect(close).toHaveBeenCalledOnce();
 });
 
 it('sends bitmap keyboard reports to the registered service and removes it', async () => {

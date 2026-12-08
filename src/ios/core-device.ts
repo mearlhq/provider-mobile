@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
 import { binaryPlist } from './plist.js';
-import { DeviceServices, RemoteXpc, XpcInt, XpcUuid, xpcRecord, type Xpc, type XpcRecord } from './xpc.js';
+import { DeviceServices, RemoteXpc, XpcFileTransfer, XpcInt, XpcUuid, xpcRecord, type Xpc, type XpcRecord } from './xpc.js';
 
 const appService = 'com.apple.coredevice.appservice';
 const displayService = 'com.apple.coredevice.displayservice';
@@ -37,7 +37,7 @@ async function invoke(service: RemoteXpc, name: string, input: XpcRecord, signal
 
 function dict(value: Xpc | undefined) {
   return value && typeof value === 'object' && !Array.isArray(value) && !Buffer.isBuffer(value)
-    && !(value instanceof XpcUuid) && !(value instanceof XpcInt) ? value : undefined;
+    && !(value instanceof XpcUuid) && !(value instanceof XpcInt) && !(value instanceof XpcFileTransfer) ? value : undefined;
 }
 
 function processId(value: Xpc | undefined) {

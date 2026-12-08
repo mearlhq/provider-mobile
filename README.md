@@ -91,10 +91,10 @@ Safari 若把附件交给系统下载，Provider 可以从已同步到 Mac 的 [
 
 ### iOS 原生界面
 
-在 macOS 上用 USB 接入已信任本机的 iOS 27 或更新版本设备。原生控制需要开发者模式和兼容的开发者镜像。开关关闭时，Provider 会先尝试显示它，再提示到「设置 → 隐私与安全性 → 开发者模式」打开，并在重启后确认。
+在 macOS 上用 USB 接入已信任本机的 iOS 27 或更新版本设备。开关关闭时，Provider 会先尝试显示开发者模式开关，再提示到「设置 → 隐私与安全性 → 开发者模式」打开，并在重启后确认。缺少镜像时，Provider 会自动下载并校验 Cryptex1 开发者镜像，向 Apple 获取该设备的签名，并通过 USB 挂载。首次挂载需要网络连接，可在开发者服务已就绪时直接接入。
 
 ```sh
-mearl browser_manage --local --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
+mearl browser_manage --local --timeout 180 --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
 mearl tab_list --browser '<browserId>'
 mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
 mearl page_screenshot --browser '<browserId>' --payload '{"tabId":1}' --output screen.png
@@ -135,4 +135,4 @@ npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to
 
 ## 致谢
 
-感谢 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 和 [iphone-cli](https://github.com/HyunSeob/iphone-cli) 为 iOS 设备通信、网页调试和原生操作提供实现参考。
+感谢 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 和 [iphone-cli](https://github.com/HyunSeob/iphone-cli) 为 iOS 设备通信、网页调试和原生操作提供实现参考，以及 [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) 提供 Apple 开发者镜像的下载镜像。
