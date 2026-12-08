@@ -26,6 +26,8 @@ node scripts/publish-package.mjs mearl-provider-mobile-0.1.0-beta.1.tgz 0.1.0-be
 
 ## 后续发布
 
+正式大版本和小版本（`X.Y.0`）单独提交版本变更，提交标题用 `chore: v<version>`，版本与 `package.json` 一致。补丁版和 Beta 版把版本变更放在对应的修复或功能提交中。
+
 准备带安装包的 GitHub Release，再运行 Actions → **Publish to npm**。填写去掉开头 `v` 的版本号。默认只验证制品，勾选 `publish` 后会发布到 npm。预览版使用 `beta`，正式版使用 `latest`。
 
 # npm publishing
@@ -47,5 +49,7 @@ Once the package appears on npm, add a GitHub Actions trusted publisher in the p
 Set up this authorization when the first release through Actions is ready. npm requires a successful publish within two days of creating the authorization. If it expires, remove it and add it again. The workflow waits for the registry to report the artifact integrity while npm processes the upload.
 
 ## Later releases
+
+Commit each stable major or minor version bump (`X.Y.0`) separately as `chore: v<version>`. Match the version in `package.json`. Include patch and beta version bumps in the corresponding change commit.
 
 Create a GitHub Release with its package archive, then run **Publish to npm** in Actions. Enter the version without the `v` prefix. The workflow verifies the artifact by default. Select `publish` to publish it to npm. Beta versions publish to `beta` and stable versions publish to `latest`.
