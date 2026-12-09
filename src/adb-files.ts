@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, posix } from 'node:path';
 import { promisify } from 'node:util';
 import type { PageDownloadParams } from '@mearl/browser-core';
-import type { JsonObject } from '@mearl/provider';
+import type { JsonObject, JsonValue } from '@mearl/provider';
 import { WebSocket } from 'ws';
 import { executable, type Phone } from './devices.js';
+import { assignSafariFiles, withStagedSafariFiles } from './safari-upload.js';
 import type { BrowserConnection } from './transport.js';
 
 const exec = promisify(execFile);
@@ -74,12 +75,72 @@ export class AdbFiles {
       signal.throwIfAborted();
       // Chrome can read selected files later, when the user or the page submits the form.
       assigned = true;
-      return await this.connection.invoke({
-        ...request, data: { ...data, filePaths: remotePaths },
-      });
+      let result: unknown;
+      let unreadableError: unknown;
+      try {
+        result = await this.connection.invoke({
+          ...request, data: { ...data, filePaths: remotePaths },
+        });
+      } catch (error) {
+        if (isUnreadableStagedFileError(error)) unreadableError = error;
+        else throw error;
+      }
+      if (!unreadableError && !isUnreadableStagedFileResult(result)) return result;
+      // Android 11+ Scoped Storage blocks apps from reading non-media files pushed by ADB.
+      // Clean up the unreachable device copy and fall back to in-page DataTransfer staging.
+      await this.removeDeviceDirectory(directory);
+      const fallback = await this.uploadViaPageDataTransfer(request, data, filePaths, signal);
+      if (fallback) return fallback;
+      if (unreadableError) throw unreadableError;
+      return result;
     } finally {
       if (!assigned) await this.removeDeviceDirectory(directory);
     }
+  }
+
+  private async uploadViaPageDataTransfer(
+    request: Request,
+    data: Record<string, unknown>,
+    filePaths: string[],
+    signal: AbortSignal,
+  ): Promise<{ uploaded: true; fileCount: number; tag: string } | undefined> {
+    const tabId = data.tabId;
+    if (typeof data.selector !== 'string' || typeof tabId !== 'number' || !Number.isSafeInteger(tabId)) return undefined;
+    signal.throwIfAborted();
+    let selector = data.selector;
+    if (selector.startsWith('@e')) {
+      const inspected = await this.connection.invoke({
+        ...request, action: 'page_inspect', data: { tabId, selector },
+      }).catch(() => undefined) as { selector?: unknown } | undefined;
+      if (typeof inspected?.selector !== 'string' || !inspected.selector) return undefined;
+      selector = inspected.selector;
+    }
+    const key = `mearl.android.upload.${randomUUID()}`;
+    const evaluate = async <T = JsonValue>(fn: string, args: JsonValue[] = []) => {
+      signal.throwIfAborted();
+      const evaluated = await this.connection.invoke({
+        ...request,
+        action: 'page_eval',
+        data: { tabId, expression: `(${fn})(...${JSON.stringify(args)})` },
+      }) as ({ result: T } & Record<string, unknown>) | undefined;
+      return evaluated ?? ({ result: undefined as T } as { result: T } & Record<string, unknown>);
+    };
+    const assigned = await withStagedSafariFiles(filePaths, key, evaluate, async () => {
+      signal.throwIfAborted();
+      const evaluated = await this.connection.invoke({
+        ...request,
+        action: 'page_eval',
+        data: {
+          tabId,
+          expression: `(${assignSafariFiles.toString()})(document.querySelector(${JSON.stringify(selector)}), ${JSON.stringify(key)})`,
+        },
+      }) as { result?: { uploaded?: boolean; fileCount?: number; tag?: string; error?: string } } | undefined;
+      return evaluated?.result;
+    });
+    if (!assigned || assigned.error) {
+      throw new Error(assigned?.error ?? 'page_upload: Could not assign staged files to the file input.');
+    }
+    return { uploaded: true, fileCount: assigned.fileCount ?? filePaths.length, tag: assigned.tag ?? 'input' };
   }
 
   private async removeDeviceDirectory(directory: string) {
@@ -198,6 +259,17 @@ export class AdbFiles {
       ...[...this.hostDirectories].map(path => rm(path, { recursive: true, force: true })),
     ]);
   }
+}
+
+function isUnreadableStagedFileError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /could not read the requested file/i.test(message);
+}
+
+function isUnreadableStagedFileResult(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false;
+  const action = (result as { action?: { success?: unknown; error?: unknown } }).action;
+  return action?.success === false && typeof action.error === 'string' && /could not read the requested file/i.test(action.error);
 }
 
 function configureDownloadEvents(socket: WebSocket, id: number, eventsEnabled: boolean) {

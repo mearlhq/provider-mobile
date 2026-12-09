@@ -4,7 +4,7 @@
 
 Control native Android and iOS apps, and debug Chrome, Safari and inspectable app WebViews. Web pages use the phone’s existing signed-in state. Detaching leaves the app, browser and tabs open.
 
-USB attachment, basic page interactions, opening and closing debug tabs, cookies, mocks, iframe and shadow DOM snapshots, and selecting upload files in Safari have been verified on a physical iPhone. Android WebViews and transfers have simulated coverage. Android hardware and both Wi-Fi paths still need physical-device verification.
+USB attachment, basic page interactions, opening and closing debug tabs, cookies, mocks, iframe and shadow DOM snapshots, and selecting upload files in Safari have been verified on a physical iPhone. Native Android UI, Android Chromium web debugging (opening and closing tabs, snapshots, interactions, screenshots, logs, requests, cookies, host requests, header rules, mocks, timezone overrides, and file uploads), and Android App WebViews have been verified on Android 12 over TCP ADB. Android Chrome downloads, physical USB Android devices, and iOS Wi-Fi still need physical-device verification.
 
 ## Installation and setup
 
@@ -66,7 +66,7 @@ Both platforms offer navigation, snapshots, clicks, drags, key presses, typing, 
 - Use `tab_open` and `tab_close` to open, reuse, and close Chrome tabs. Chrome may bring newly created tabs to the foreground.
 - Android supports `page_hover`, `page_drag`, and native JavaScript dialogs. Read the `dialog.id` from `page_snapshot`, then use `page_press` with `dialogId` and Enter or Escape.
 - Android supports Cookie access, response mocks, request-header rules, and page timezone overrides. Rules use the CDP `modifyHeaders` action. `send_request` runs on the Mearl host and can use the phone's Chrome cookies.
-- `page_upload` stages files over ADB and assigns the file input. On detach, the provider attempts to clean up staged files while the device is reachable. `page_download` requires Chrome to report a completed path in shared Android storage. Mearl retrieves a copy of the download.
+- `page_upload` stages files over ADB and assigns the file input; if Android 11+ Scoped Storage blocks the browser from reading the ADB-staged file, it removes the unreachable device copy and falls back to chunked in-page `DataTransfer` staging (up to 32 MiB per selection). On detach, the provider attempts to clean up remaining staged files while the device is reachable. `page_download` requires Chrome to report a completed path in shared Android storage. Mearl retrieves a copy of the download.
 
 ### Android App WebView
 
@@ -118,7 +118,7 @@ To open an App before controlling the current device screen, pass both `nativeMo
 
 Choose the Android native interface launch form or set `platform: "android"` and `nativeApp: true`. Omit `appId` to attach the screen or supply a package name to target an app. The provider uses authorized ADB over USB or wireless debugging.
 
-Use `tab_list` to obtain the screen tab, then take an accessibility snapshot. The provider supports structured taps and editing, coordinate gestures, scroll, common key events, waits and PNG screenshots. App mode verifies the foreground window before input. Device-screen mode can handle system prompts. ADB text input accepts printable ASCII. Clearing a field and modifier combinations require Android’s `input keycombination` command. The Android native path still needs device verification.
+Use `tab_list` to obtain the screen tab, then take an accessibility snapshot. The provider supports structured taps and editing, coordinate gestures, scroll, common key events, waits and PNG screenshots. App mode verifies the foreground window before input. Device-screen mode can handle system prompts. ADB text input accepts printable ASCII. Android 13 and later use `input keycombination` for clearing fields and modifier combinations; Android 12 and earlier fall back to `MOVE_END + DEL` key events for `clearFirst`.
 
 ### Launch a native app with a URL
 

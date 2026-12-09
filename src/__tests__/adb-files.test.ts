@@ -39,6 +39,46 @@ it('stages Android uploads with their filenames and cleans up their owned direct
   }
 });
 
+it('falls back to in-page DataTransfer staging when Android Scoped Storage blocks reading the pushed file', async () => {
+  adb.mockImplementation((_file, _args, _options, done) => done(null, '', ''));
+  const evalCalls: string[] = [];
+  const invoke = vi.fn<BrowserConnection['invoke']>().mockImplementation(async request => {
+    if (request.action === 'page_upload') {
+      return {
+        action: {
+          name: 'page_upload',
+          success: false,
+          error: 'The browser could not read the requested file #1. Use a path available on the browser host.',
+        },
+      };
+    }
+    if (request.action === 'page_eval') {
+      const expr = String(request.data.expression ?? '');
+      evalCalls.push(expr);
+      if (expr.includes('assignSafariFiles')) {
+        return { result: { uploaded: true, fileCount: 1, tag: 'input' } };
+      }
+      return { result: undefined };
+    }
+    throw new Error(`Unexpected action: ${request.action}`);
+  });
+  const files = new AdbFiles(phone, { invoke, isAlive: () => true, async dispose() {} }, 'ws://127.0.0.1:9');
+  const folder = await mkdtemp(join(tmpdir(), 'mearl-adb-upload-fallback-'));
+  try {
+    const filePath = join(folder, 'scoped.txt');
+    await writeFile(filePath, 'scoped-payload');
+    await expect(files.invoke({
+      action: 'page_upload', data: { tabId: 5, selector: '#upload', filePaths: [filePath] },
+    })).resolves.toEqual({ uploaded: true, fileCount: 1, tag: 'input' });
+    // Cleaned up the unreachable /sdcard/Download/.mearl-... directory immediately
+    expect(adb.mock.calls[2][1]).toEqual(['-s', phone.id, 'shell', 'rm', '-rf', expect.stringContaining('/sdcard/Download/.mearl-')]);
+    expect(evalCalls.some(expr => expr.includes('assignSafariFiles') && expr.includes('#upload'))).toBe(true);
+  } finally {
+    await files.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 it('returns the Android download as a local artifact and restores download events', async () => {
   const devicePath = '/storage/emulated/0/Download/receipt.txt';
   adb.mockImplementation((_file, args, _options, done) => {

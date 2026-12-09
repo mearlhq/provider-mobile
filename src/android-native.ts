@@ -39,6 +39,8 @@ interface Node {
 }
 interface Tree { rotation: number; nodes: Node[] }
 
+const editableClass = /(?:EditText|AutoCompleteTextView|SearchAutoComplete)$/;
+
 function readRect(raw = ''): Rect | undefined {
   const values = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/.exec(raw);
   if (!values) return;
@@ -61,7 +63,7 @@ export function parseAndroidHierarchy(xml: string): Tree {
     if (name !== 'node' || rotation === undefined || ++count > 10_000 || parents.length > 100)
       throw new Error('Invalid Android accessibility hierarchy.');
     const siblings = parents.at(-1)?.children ?? nodes;
-    const editable = /EditText$/.test(a.class ?? '');
+    const editable = editableClass.test(a.class ?? '');
     const node: Node = {
       children: [], path: `${parents.at(-1)?.path ?? ''}/${siblings.length}`, className: a.class ?? '',
       name: (a['content-desc'] || (!editable && a.text) || '').slice(0, 1000),
@@ -90,7 +92,7 @@ function flatten(nodes: Node[]): Node[] {
   return nodes.flatMap(node => [node, ...flatten(node.children)]);
 }
 function role(node: Node): string {
-  if (/EditText$/.test(node.className)) return 'textbox';
+  if (editableClass.test(node.className)) return 'textbox';
   if (/CheckBox$/.test(node.className)) return 'checkbox';
   if (/RadioButton$/.test(node.className)) return 'radio';
   if (/Switch$/.test(node.className)) return 'switch';
@@ -131,6 +133,7 @@ export class AndroidNative {
   private sequence = 0;
   private ownerPid?: string;
   private screenshotSize?: { width: number; height: number };
+  private sdkVersion?: number | null;
   readonly actions = actions;
 
   private constructor(
@@ -165,8 +168,13 @@ export class AndroidNative {
     return (await this.call(['shell', command], signal)).toString('utf8');
   }
   private async foreground(signal: AbortSignal) {
-    const windows = await this.shell('dumpsys window windows', signal);
-    return /^\s*mCurrentFocus=Window\{[^\n]*?\bu\d+\s+([\w.]+)\//m.exec(windows)?.[1];
+    const parse = (output: string) =>
+      /^\s*mCurrentFocus=Window\{[^\n]*?\bu\d+\s+([\w.]+)\//m.exec(output)?.[1];
+    // Android 11+ prints mCurrentFocus under `dumpsys window displays`; older releases use `windows`.
+    const displays = await this.shell('dumpsys window displays', signal).catch(() => '');
+    const match = parse(displays);
+    if (match) return match;
+    return parse(await this.shell('dumpsys window windows', signal));
   }
   private async assertForeground(signal: AbortSignal) {
     const current = await this.foreground(signal);
@@ -174,6 +182,12 @@ export class AndroidNative {
     if (this.appId && current !== this.appId)
       throw new PageActionPreconditionError(`Bring ${this.appId} to the foreground. Use the device screen target for system dialogs.`);
     return current;
+  }
+  private async getSdkVersion(signal: AbortSignal): Promise<number | null> {
+    if (this.sdkVersion !== undefined) return this.sdkVersion;
+    const raw = (await this.shell('getprop ro.build.version.sdk', signal).catch(() => '')).trim();
+    this.sdkVersion = /^\d+$/.test(raw) ? Number(raw) : null;
+    return this.sdkVersion;
   }
   private async getPid(appId: string, signal: AbortSignal) {
     const output = await this.shell(`pidof ${appId} || true`, signal);
@@ -377,12 +391,35 @@ export class AndroidNative {
                 (field.id ? focused.id !== field.id : focused.path !== field.path || focused.name !== field.name))
               throw new Error('The selected Android input did not receive focus.');
           }
+          const beforeValue = field.value;
+          const sdk = await this.getSdkVersion(signal);
           if (clearFirst) {
-            await this.input('keycombination 113 29', tree.foreground, signal);
+            if (sdk !== null && sdk < 33) {
+              // Android <= 12 `input keycombination` omits META_CTRL_ON, which types a literal 'a'.
+              const count = Math.min(Math.max((beforeValue?.length ?? 0) + 4, 8), 64);
+              const dels = Array.from({ length: count }, () => '67').join(' ');
+              await this.input(`keyevent 123 ${dels}`, tree.foreground, signal);
+            } else {
+              await this.input('keycombination 113 29', tree.foreground, signal);
+              if (!text) await this.input('keyevent 67', tree.foreground, signal);
+            }
             sent = true;
-            if (!text) await this.input('keyevent 67', tree.foreground, signal);
           }
-          if (text) await this.input(`text ${quote(text.replaceAll(' ', '%s'))}`, tree.foreground, signal);
+          if (text) {
+            await this.input(`text ${quote(text.replaceAll(' ', '%s'))}`, tree.foreground, signal);
+            sent = true;
+            // On CJK soft keyboards (e.g. Gboard Pinyin), `input text` can stay uncommitted in the IME composing bar.
+            // If the focused field text did not change at all, send Enter once to commit the raw Latin composing buffer.
+            if (sdk !== null) {
+              const after = await this.tree(signal).catch(() => undefined);
+              const afterField = after
+                ? flatten(after.nodes).find(node => node.focused && node.packageId === field.packageId && role(node) === 'textbox')
+                : undefined;
+              if (afterField && afterField.value === beforeValue && !afterField.value?.includes(text)) {
+                await this.input('keyevent 66', tree.foreground, signal);
+              }
+            }
+          }
           return { typed: true, textLength: text.length };
         } catch (error) {
           if (!sent) throw error;

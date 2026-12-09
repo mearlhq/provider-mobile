@@ -4,7 +4,7 @@
 
 通过 Mearl 控制 Android 和 iOS 原生 App，并调试 Android Chrome、iOS Safari 及可调试的 App WebView。网页继续使用手机原有的登录态。调试结束后，断开接入会保留原来的 App、浏览器和标签页。
 
-已在 iPhone 真机通过 USB 验证接入、常规页面动作、新建和关闭调试标签、Cookie、Mock、iframe 与 Shadow DOM 快照及网页附件选择。Android WebView 和文件传输有模拟测试，Android 原生、Android 真机及两端 Wi-Fi 接入仍待验证。
+已在 iPhone 真机通过 USB 验证接入、常规页面动作、新建和关闭调试标签、Cookie、Mock、iframe 与 Shadow DOM 快照及网页附件选择；已在 Android 12 设备通过 TCP ADB 验证 Android 原生界面、Android Chromium 网页调试（标签开关、快照、交互、截图、日志、请求、Cookie、宿主请求、请求头规则、Mock、时区与附件上传）及 Android App WebView。Android Chrome 网页下载、USB 物理连接与 iOS Wi-Fi 接入仍待实机验证。
 
 ## 安装和准备
 
@@ -66,7 +66,7 @@ mearl browser_manage --browser '<browserId>' --payload '{"operation":"detach"}'
 - `tab_open` 和 `tab_close` 可以新建、复用和关闭 Chrome 标签页。Chrome 可能会把新标签页切到前台。
 - 支持 `page_hover`、`page_drag` 和浏览器原生 JavaScript 弹窗。弹窗打开时，通过 `page_snapshot` 取得 `dialog.id`，再用 `page_press` 的 `dialogId` 配合 Enter 或 Escape 处理。
 - 支持 Cookie 读写、响应 Mock、请求头规则和页面时区覆盖。请求规则使用 CDP 的 `modifyHeaders`；`send_request` 由 Mearl 宿主发起，可以复用手机 Chrome 的 Cookie。
-- `page_upload` 会通过 ADB 暂存附件并选择文件输入框。设备在断开 Mearl 接入时仍可访问的话，Provider 会尝试清理暂存目录。`page_download` 需要 Chrome 返回共享存储中的下载路径，Mobile Provider 会拉回文件，保留手机上的下载原件。
+- `page_upload` 优先通过 ADB 暂存附件并选择文件输入框；在 Android 11 及以上分区存储阻止浏览器读取 ADB 暂存文件时，会立即清理设备侧副本并回退到页面内 `DataTransfer` 分块注入（单次最多 32 MiB）。设备在断开 Mearl 接入时仍可访问的话，Provider 会尝试清理残留暂存目录。`page_download` 需要 Chrome 返回共享存储中的下载路径，Mobile Provider 会拉回文件，保留手机上的下载原件。
 
 ### Android App WebView
 
@@ -124,7 +124,7 @@ mearl tab_list --browser '<browserId>'
 mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
 ```
 
-用无障碍树引用点击、输入和拖动，也支持坐标触摸、滚动、常用按键、等待和 PNG 截图。指定 App 时，输入前要确认该 App 的窗口仍在前台。权限窗口等系统界面用设备屏幕模式操作。Android ADB 文字输入支持可打印 ASCII，清空和组合键依赖设备提供的 `input keycombination`。ADB 不使用辅助 APK。
+用无障碍树引用点击、输入和拖动，也支持坐标触摸、滚动、常用按键、等待和 PNG 截图。指定 App 时，输入前要确认该 App 的窗口仍在前台。权限窗口等系统界面用设备屏幕模式操作。Android ADB 文字输入支持可打印 ASCII；Android 13 及以上使用 `input keycombination` 执行清空和组合键，Android 12 及以下清空回退到 `MOVE_END + DEL` 按键序列。ADB 不使用辅助 APK。
 
 ### 通过链接启动原生 App
 

@@ -18,8 +18,10 @@ function adbf(running = false) {
   let hierarchy = xml();
   const run = vi.fn(async ([mode, command]: string[]) => {
     if (mode === 'get-state') return Buffer.from('device\n');
+    if (command === 'dumpsys window displays')
+      return Buffer.from(`  mCurrentFocus=Window{cafebab0 u0 ${current}/.MainActivity}\n`);
     if (command === 'dumpsys window windows')
-      return Buffer.from(`mCurrentFocus=Window{cafebab0 u0 ${current}/.MainActivity}\n`);
+      return Buffer.from('');
     if (command === 'wm size') return Buffer.from('Physical size: 400x800\n');
     if (command === `pidof ${appId} || true` && running) return Buffer.from('1234\n');
     if (command?.includes('uiautomator dump ')) return Buffer.from(hierarchy);
@@ -85,8 +87,21 @@ it('delivers a quoted deep link to the requested package even when the App is al
   expect(run.mock.calls.map(([args]) => args[1])).toEqual([
     `pidof ${appId} || true`,
     `am start -W --user current -a android.intent.action.VIEW -d 'exampleapp://detail?name=O'\\''Reilly&from=mobile' -p ${appId}`,
-    'dumpsys window windows',
+    'dumpsys window displays',
   ]);
+});
+
+it('falls back to dumpsys window windows on older Android when displays omits mCurrentFocus', async () => {
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (command === 'dumpsys window displays') return Buffer.from('WINDOW MANAGER DISPLAY CONTENTS\n');
+    if (command === 'dumpsys window windows')
+      return Buffer.from(`  mCurrentFocus=Window{cafebab0 u0 ${appId}/.MainActivity}\n`);
+    return Buffer.alloc(0);
+  });
+  const target = await AndroidNative.open(phone, appId, true, new AbortController().signal, undefined, undefined, undefined, run);
+  expect(target.owned).toBe(false);
+  expect(run.mock.calls.map(([args]) => args[1])).toEqual(['dumpsys window displays', 'dumpsys window windows']);
 });
 
 it('rejects XML document types and allows text-based native waits', async () => {
@@ -94,4 +109,39 @@ it('rejects XML document types and allows text-based native waits', async () => 
   const { open } = adbf();
   const target = await open(appId);
   await expect(invoke(target, 'page_wait', { text: 'Show & select', exact: true })).resolves.toEqual({ waited: true });
+});
+
+it('recognizes Android AutoCompleteTextView and SearchAutoComplete controls as editable textboxes', async () => {
+  const { open, input, setXml } = adbf();
+  setXml(`<hierarchy rotation="0"><node class="androidx.appcompat.widget.SearchView$SearchAutoComplete" text="Search…" resource-id="" package="${appId}" bounds="[20,20][320,80]" enabled="true" focusable="true" focused="true" clickable="true" scrollable="false" checkable="false" checked="false" password="false"/></hierarchy>`);
+  const target = await open(appId);
+  const { snapshot } = await invoke(target, 'page_snapshot') as { snapshot: string };
+  const ref = snapshot.match(/(@e\d+) \[textbox/)?.[1];
+  expect(ref).toBeDefined();
+  await expect(invoke(target, 'page_type', { selector: ref, text: 'WLAN', clearFirst: true }))
+    .resolves.toEqual({ typed: true, textLength: 4 });
+  expect(input()).toEqual(['input keycombination 113 29', "input text 'WLAN'"]);
+});
+
+it('uses MOVE_END + DEL on Android <= 12 and commits CJK IME composing text when unchanged', async () => {
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (command === 'dumpsys window displays')
+      return Buffer.from(`  mCurrentFocus=Window{cafebab0 u0 ${appId}/.MainActivity}\n`);
+    if (command === 'getprop ro.build.version.sdk') return Buffer.from('31\n');
+    if (command?.includes('uiautomator dump '))
+      return Buffer.from(`<hierarchy rotation="0"><node class="android.widget.AutoCompleteTextView" text="Search…" resource-id="" package="${appId}" bounds="[20,20][320,80]" enabled="true" focusable="true" focused="true" clickable="true" scrollable="false" checkable="false" checked="false" password="false"/></hierarchy>`);
+    return Buffer.alloc(0);
+  });
+  const target = await AndroidNative.open(phone, appId, true, new AbortController().signal, undefined, undefined, undefined, run);
+  const { snapshot } = await invoke(target, 'page_snapshot') as { snapshot: string };
+  const ref = snapshot.match(/(@e\d+) \[textbox/)?.[1];
+  await expect(invoke(target, 'page_type', { selector: ref, text: 'WLAN', clearFirst: true }))
+    .resolves.toEqual({ typed: true, textLength: 4 });
+  const inputs = run.mock.calls.map(([args]) => args[1]).filter(cmd => cmd?.startsWith('input '));
+  expect(inputs).toEqual([
+    'input keyevent 123 67 67 67 67 67 67 67 67 67 67 67',
+    "input text 'WLAN'",
+    'input keyevent 66',
+  ]);
 });
