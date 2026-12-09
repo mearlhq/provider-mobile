@@ -1,6 +1,6 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Control mobile browsers, App WebViews, and native Android and iOS interfaces with Mearl",
   "type": "module",
   "license": "Apache-2.0",
@@ -29,10 +29,10 @@
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
-    "@mearl/browser-core": "3.5.0",
-    "@mearl/client": "3.5.0",
-    "@mearl/native-host": "3.5.0",
-    "@mearl/provider": "3.5.0",
+    "@mearl/browser-core": "3.5.6",
+    "@mearl/client": "3.5.6",
+    "@mearl/native-host": "3.5.6",
+    "@mearl/provider": "3.5.6",
     "saxes": "6.0.0",
     "ws": "8.23.1"
   },
