@@ -952,7 +952,7 @@ window.addEventListener('focus', () => {
 
 async function startMcpMode(): Promise<void> {
   const app = new App(
-    { name: 'Mearl Mobile Screen', version: '0.5.1' },
+    { name: 'Mearl Mobile Screen', version: '0.6.0' },
     { availableDisplayModes: ['fullscreen'] },
     { autoResize: false },
   );
