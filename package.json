@@ -1,6 +1,6 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Control mobile browsers, App WebViews, and native Android and iOS interfaces with Mearl",
   "type": "module",
   "license": "Apache-2.0",
