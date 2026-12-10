@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { promisify } from 'node:util';
 import {
   isBrowserCapabilityAction,
   isPageActAction,
@@ -13,6 +15,7 @@ import {
   type BrowserProviderOpenOperation,
   type BrowserProviderDefinition,
   type JsonObject,
+  type ProviderAccess,
   type ProviderAction,
   type ProviderBrowser,
   type ProviderActionContext,
@@ -20,7 +23,7 @@ import {
   type ProviderPackageMetadata,
   type ProviderStringSchema,
 } from '@mearl/provider';
-import { discoverPhones, phoneHelp, type Message, type Phone, type Platform } from './devices.js';
+import { discoverPhones, executable, phoneHelp, type Message, type Phone, type Platform } from './devices.js';
 import { discoverAndroidWebViews, type AndroidWebView } from './android-webviews.js';
 import { AdbFiles } from './adb-files.js';
 import { launchPhoneBrowser } from './browser-launch.js';
@@ -28,6 +31,14 @@ import { SafariActions, type SafariNativeAccess } from './safari-actions.js';
 import { IosNative, type IosNativeMode } from './ios-native.js';
 import { AndroidNative } from './android-native.js';
 import { discoverNativePhones, nativePhoneHelp } from './ios/device.js';
+import { simctl } from './ios/simulator.js';
+import {
+  MobileScreenServer,
+  parseImageDimensions,
+  type CapturedScreenImage,
+  type ScreenActionRequest,
+  type ScreenTargetController,
+} from './screen-server.js';
 import {
   openBrowserConnection,
   openDebugLink,
@@ -35,6 +46,8 @@ import {
   type BrowserConnection,
   type DebugLink,
 } from './transport.js';
+
+const execFileAsync = promisify(execFile);
 
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
   version: string;
@@ -135,7 +148,9 @@ interface AttachedPhone {
   files?: AdbFiles;
   native?: IosNative | AndroidNative;
   deviceId: string;
+  deviceName?: string;
   platform: Platform;
+  connectionType: Phone['connection'];
   nativeTarget?: true;
   browserLaunched?: boolean;
   cleanup?: Promise<void>;
@@ -151,18 +166,33 @@ const defaults = {
   openLink: openDebugLink,
   openConnection: openBrowserConnection,
   probe: probeLink,
+  captureAndroidScreen: async (deviceId: string, signal: AbortSignal): Promise<Buffer> =>
+    (await execFileAsync(executable('android'), ['-s', deviceId, 'exec-out', 'screencap', '-p'], {
+      signal, maxBuffer: 48 * 1024 * 1024, windowsHide: true, encoding: 'buffer',
+    })).stdout,
+  captureSimulatorScreen: async (deviceId: string, signal: AbortSignal): Promise<Buffer> =>
+    simctl(['io', deviceId, 'screenshot', '--type=jpeg', '-'], signal),
 };
 
+export interface MobileProviderDeps extends Partial<typeof defaults> {
+  screenServer?: MobileScreenServer;
+}
+
 export class MobileProvider {
+  private readonly deps: typeof defaults;
+  private readonly screenServer: MobileScreenServer;
   private readonly phones = new Map<string, AttachedPhone>();
   private readonly opening = new Map<string, { browser: Promise<ProviderBrowser>; attachOnly: boolean }>();
   private readonly deviceQueues = new Map<string, Promise<unknown>>();
+  private readonly deviceBusy = new Map<string, number>();
   private readonly shutdown = new AbortController();
   private timer?: ReturnType<typeof setInterval>;
   private monitoring = false;
   readonly server: ReturnType<typeof createProviderServer>;
 
-  constructor(private readonly deps = defaults) {
+  constructor(deps: MobileProviderDeps = {}) {
+    this.deps = { ...defaults, ...deps };
+    this.screenServer = deps.screenServer ?? new MobileScreenServer();
     const definition: BrowserProviderDefinition = {
       descriptor: {
         providerId: metadata.providerId,
@@ -172,7 +202,7 @@ export class MobileProvider {
       },
       browserType: metadata.browserType,
       listBrowsers: () => this.list(),
-      getLaunchForm: ({ variant, values }) => this.launchForm(variant, values.deviceId),
+      getLaunchForm: ({ variant, values }) => this.launchForm(variant, values),
       launch: (options, { deadline }) => this.openTarget('launch', options, deadline),
       attach: (options, { deadline }) => this.openTarget('attach', options, deadline),
       detach: async ({ browserId }) => {
@@ -189,6 +219,7 @@ export class MobileProvider {
         if (entry?.nativeTarget) return this.endNative(browserId, entry, true, deadline);
         throw new Error('Use browser_manage detach for an attached phone.');
       },
+      getAccess: ({ browserId }) => this.getScreenAccess(browserId),
       handleAction: request => {
         const entry = this.phones.get(request.browserId);
         if (!entry) throw new PageActionPreconditionError('Mobile target disconnected. Attach it again.');
@@ -251,6 +282,7 @@ export class MobileProvider {
     await Promise.allSettled([...this.deviceQueues.values()]);
     await Promise.allSettled([...this.phones.values()].map(entry => this.disconnect(entry)));
     this.phones.clear();
+    await this.screenServer.dispose();
     await this.server.stop();
   }
 
@@ -283,49 +315,121 @@ export class MobileProvider {
     return this.open(platform as Platform, deviceId as string | undefined, webview as string | undefined, attachOnly, deadline);
   }
 
-  private async launchForm(variant: string | undefined, deviceId?: unknown): Promise<ProviderLaunchForm> {
-    const selectedVariant = initialForm.variants?.find(entry => entry.id === variant)?.id ?? initialForm.variant!;
-    const platform = selectedVariant.startsWith('ios') ? 'ios' : 'android';
+  private async launchForm(variant: string | undefined, values: JsonObject = {}): Promise<ProviderLaunchForm> {
+    const legacyTarget = variant?.endsWith('-webview')
+      ? 'webview'
+      : variant?.endsWith('-native-launch')
+        ? 'launch'
+        : undefined;
+    const baseVariant = variant === 'android-webview'
+      ? 'android'
+      : variant === 'ios-webview'
+        ? 'ios'
+        : variant === 'android-native-launch'
+          ? 'android-native'
+          : variant === 'ios-native-launch'
+            ? 'ios-native'
+            : variant;
+    const selectedVariant = initialForm.variants?.find(entry => entry.id === baseVariant)?.id ?? initialForm.variant!;
+    const platform: Platform = selectedVariant.startsWith('ios') ? 'ios' : 'android';
     const native = selectedVariant.includes('-native');
-    const operation = selectedVariant === platform || selectedVariant.endsWith('-launch') ? 'launch' : 'attach';
+    const rawTarget = legacyTarget ?? (typeof values.target === 'string' ? values.target : undefined);
+    const target = native
+      ? (rawTarget === 'launch' ? 'launch' : 'attach')
+      : (rawTarget === 'webview' ? 'webview' : 'browser');
+    const operation: BrowserProviderOpenOperation = native
+      ? (target === 'launch' ? 'launch' : 'attach')
+      : (target === 'webview' ? 'attach' : 'launch');
+
+    const deviceId = values.deviceId;
     const discovered = await (native && platform === 'ios' ? this.deps.discoverNative() : this.deps.discover(platform));
     const { problem } = discovered;
     const devices = discovered.devices.filter(phone => attachable(phone, operation === 'attach'));
     const ready = devices.filter(phone => phone.status === 'ready');
     const message = problem?.message ?? (ready.length ? undefined : native && platform === 'ios' ? nativePhoneHelp : phoneHelp[platform]);
+
+    const targetField: ProviderStringSchema = native
+      ? {
+          type: 'string',
+          title: '接入方式',
+          locales: { en: { title: 'Mode' } },
+          default: target,
+          options: [
+            { value: 'attach', label: '接入当前屏幕 / 运行中 App', locales: { en: { label: 'Attach screen or running App' } } },
+            { value: 'launch', label: '启动指定 App', locales: { en: { label: 'Launch an App' } } },
+          ],
+        }
+      : {
+          type: 'string',
+          title: '接入目标',
+          locales: { en: { title: 'Target' } },
+          default: target,
+          options: [
+            {
+              value: 'browser',
+              label: platform === 'android' ? 'Chrome 浏览器' : 'Safari 浏览器',
+              locales: { en: { label: platform === 'android' ? 'Chrome browser' : 'Safari browser' } },
+            },
+            { value: 'webview', label: 'App WebView' },
+          ],
+        };
+
     const form: ProviderLaunchForm = {
       ...initialForm,
       variant: selectedVariant,
       operation,
+      refreshOn: ['target'],
       values: { platform, ...(native ? { nativeApp: true } : {}) },
       inputSchema: {
         ...initialForm.inputSchema,
         properties: {
+          target: targetField,
           deviceId: {
             ...deviceField,
             options: devices.map(option),
             ...(ready.length === 1 ? { default: ready[0].id } : {}),
           },
         },
+        required: ['target', 'deviceId'],
       },
       blocked: !ready.length,
       ...(message ? { message: message.zh, locales: { en: { message: message.en } } } : {}),
     };
-    if (native) return {
-      ...form,
-      inputSchema: { ...form.inputSchema, properties: {
-        ...form.inputSchema.properties,
-        appId: { type: 'string', title: platform === 'ios' ? 'App Bundle ID' : 'Android package name',
-          ...(operation === 'attach' ? { description: '留空时接入当前设备屏幕。', locales: { en: { description: 'Leave blank to attach to the device screen.' } } } : {}) },
-        ...(operation === 'launch' ? {
-          url: metadata.browserType.inputSchema!.properties.url,
-          nativeMode: { type: 'string', title: '控制目标', options: [
-            { value: 'screen', label: '设备屏幕' }, { value: 'app', label: '指定 App' },
-          ] },
-        } : {}),
-      }, required: operation === 'launch' ? [...(form.inputSchema.required ?? []), 'appId'] : form.inputSchema.required },
-    };
-    if (selectedVariant !== 'android-webview') return form;
+
+    if (native) {
+      return {
+        ...form,
+        inputSchema: {
+          ...form.inputSchema,
+          properties: {
+            ...form.inputSchema.properties,
+            appId: {
+              type: 'string',
+              title: platform === 'ios' ? 'App Bundle ID' : 'Android package name',
+              ...(operation === 'attach'
+                ? { description: '留空时接入当前设备屏幕。', locales: { en: { description: 'Leave blank to attach to the device screen.' } } }
+                : {}),
+            },
+            ...(operation === 'launch' ? {
+              url: metadata.browserType.inputSchema!.properties.url,
+              nativeMode: {
+                type: 'string',
+                title: '控制目标',
+                locales: { en: { title: 'Control scope' } },
+                options: [
+                  { value: 'screen', label: '设备屏幕', locales: { en: { label: 'Device screen' } } },
+                  { value: 'app', label: '指定 App', locales: { en: { label: 'Specific App' } } },
+                ],
+              },
+            } : {}),
+          },
+          required: operation === 'launch' ? ['target', 'deviceId', 'appId'] : ['target', 'deviceId'],
+        },
+      };
+    }
+
+    if (platform !== 'android' || target !== 'webview') return form;
+
     const selected = typeof deviceId === 'string' ? ready.find(phone => phone.id === deviceId)
       : ready.length === 1 ? ready[0] : undefined;
     const views = selected ? await this.deps.discoverWebViews(selected).catch(() => []) : [];
@@ -335,7 +439,6 @@ export class MobileProvider {
     } : message;
     return {
       ...form,
-      variant: 'android-webview',
       values: { platform, ...(selected ? { deviceId: selected.id } : {}) },
       dynamicFields: ['deviceId', 'webview'],
       blocked: Boolean(form.blocked || (selected && !views.length)),
@@ -351,7 +454,7 @@ export class MobileProvider {
             ...(views.length === 1 ? { default: views[0].socket } : {}),
           },
         },
-        required: ['deviceId', 'webview'],
+        required: ['target', 'deviceId', 'webview'],
       },
       ...(webviewMessage ? { message: webviewMessage.zh, locales: { en: { message: webviewMessage.en } } } : {}),
     };
@@ -359,11 +462,103 @@ export class MobileProvider {
 
   private serializeDevice<T>(platform: Platform, deviceId: string, action: () => Promise<T>): Promise<T> {
     const key = `${platform}:${deviceId}`;
+    this.deviceBusy.set(key, (this.deviceBusy.get(key) ?? 0) + 1);
     const queued = (this.deviceQueues.get(key) ?? Promise.resolve()).then(action);
     this.deviceQueues.set(key, queued);
-    const clear = () => { if (this.deviceQueues.get(key) === queued) this.deviceQueues.delete(key); };
+    const clear = () => {
+      const remaining = (this.deviceBusy.get(key) ?? 1) - 1;
+      if (remaining <= 0) this.deviceBusy.delete(key);
+      else this.deviceBusy.set(key, remaining);
+      if (this.deviceQueues.get(key) === queued) this.deviceQueues.delete(key);
+    };
     void queued.then(clear, clear);
     return queued;
+  }
+
+  private isDeviceBusy(platform: Platform, deviceId: string): boolean {
+    return (this.deviceBusy.get(`${platform}:${deviceId}`) ?? 0) > 0;
+  }
+
+  private async captureWebTarget(entry: AttachedPhone, signal: AbortSignal): Promise<CapturedScreenImage> {
+    if (entry.platform === 'android') {
+      const bytes = await this.deps.captureAndroidScreen(entry.deviceId, signal);
+      const meta = parseImageDimensions(bytes);
+      if (!meta) throw new Error('The Android device did not return a valid screenshot.');
+      return { bytes, ...meta };
+    }
+    if (entry.connectionType === 'simulator') {
+      const bytes = await this.deps.captureSimulatorScreen(entry.deviceId, signal);
+      const meta = parseImageDimensions(bytes);
+      if (!meta) throw new Error('The iOS Simulator did not return a valid screenshot.');
+      return { bytes, ...meta };
+    }
+    const deadline = Date.now() + 8_000;
+    const listing = await this.invoke(entry, {
+      browserId: entry.browser.browserId, action: 'tab_list', data: {}, deadline,
+    }) as { tabs?: Array<{ tabId?: number; id?: number; active?: boolean }> };
+    const tabs = listing.tabs ?? [];
+    const active = tabs.find(tab => tab.active) ?? tabs[0];
+    const tabId = active?.tabId ?? active?.id;
+    if (typeof tabId !== 'number') {
+      throw new Error('No inspectable page is open on the phone.');
+    }
+    const screenshot = await this.invoke(entry, {
+      browserId: entry.browser.browserId, action: 'page_screenshot', data: { tabId, format: 'png' }, deadline,
+    }) as { data?: string };
+    if (typeof screenshot.data !== 'string' || !screenshot.data) {
+      throw new Error('The phone browser did not return a screenshot.');
+    }
+    const bytes = Buffer.from(screenshot.data, 'base64');
+    const meta = parseImageDimensions(bytes);
+    if (!meta) throw new Error('The phone browser returned an invalid screenshot.');
+    return { bytes, ...meta };
+  }
+
+  private async getScreenAccess(browserId: string): Promise<ProviderAccess> {
+    const entry = this.phones.get(browserId);
+    if (!entry || entry.browser.status !== 'connected') {
+      throw new Error('Mobile target is not connected.');
+    }
+    const isNative = Boolean(entry.native);
+    const controller: ScreenTargetController = {
+      browserId,
+      title: entry.browser.name,
+      platform: entry.platform,
+      connection: entry.connectionType,
+      targetKind: isNative ? 'native' : 'web',
+      interactive: isNative,
+      capabilities: isNative
+        ? { tap: true, drag: true, home: true, back: entry.platform === 'android' }
+        : { tap: false, drag: false, home: false, back: false },
+      frameIntervalMs: entry.connectionType === 'simulator' ? 140 : entry.platform === 'android' ? 200 : 220,
+      isConnected: () => this.phones.get(browserId) === entry && entry.browser.status === 'connected',
+      isBusy: () => this.isDeviceBusy(entry.platform, entry.deviceId),
+      capture: async signal => {
+        if (this.phones.get(browserId) !== entry || entry.browser.status !== 'connected') {
+          throw new Error('Mobile target disconnected.');
+        }
+        if (entry.native) return entry.native.captureScreen(signal);
+        return this.captureWebTarget(entry, signal);
+      },
+      ...(isNative ? {
+        perform: async (action: ScreenActionRequest, frameSize: { width: number; height: number } | undefined, signal: AbortSignal) => {
+          await this.serializeDevice(entry.platform, entry.deviceId, async () => {
+            if (this.phones.get(browserId) !== entry || !entry.native || entry.browser.status !== 'connected') {
+              throw new Error('Mobile target disconnected.');
+            }
+            if ('performScreenAction' in entry.native) {
+              if (entry.platform === 'android') {
+                await (entry.native as AndroidNative).performScreenAction(action, frameSize, signal);
+              } else {
+                await (entry.native as IosNative).performScreenAction(action, signal);
+              }
+            }
+          });
+        },
+      } : {}),
+    };
+    const url = await this.screenServer.getAccessUrl(controller);
+    return { kind: 'mobile-screen', url, sensitive: true };
   }
 
   private async openNative(platform: Platform, deviceId?: string, appId?: string, attachOnly = false, deadline?: number,
@@ -399,13 +594,17 @@ export class MobileProvider {
       if (signal.aborted) { await native.dispose(); signal.throwIfAborted(); }
       if (appId && !attachOnly) this.invalidateWebTargets(platform, phone.id);
       const actions = native.actions;
+      const canAccess = actions.includes('page_screenshot');
       const browser: ProviderBrowser = {
         browserId, name: native.title, status: 'connected', persistence: 'ephemeral',
-        ownership: native.owned ? 'owned' : 'attached', operations: native.owned ? ['close', 'detach'] : ['detach'],
-        control: { kind: 'provider', capabilities: { actions, screenshot: actions.includes('page_screenshot') ? 'native' : 'none' } },
+        ownership: native.owned ? 'owned' : 'attached',
+        operations: [...(native.owned ? ['close' as const] : []), 'detach' as const, ...(canAccess ? ['access' as const] : [])],
+        control: { kind: 'provider', capabilities: { actions, screenshot: canAccess ? 'native' : 'none' } },
         details: { platform, connection: phone.connection, ...(targetAppId ? { appId: targetAppId } : {}) },
       };
-      this.phones.set(browserId, { browser, native, nativeTarget: true, platform, deviceId: phone.id, missedProbes: 0 });
+      this.phones.set(browserId, {
+        browser, native, nativeTarget: true, platform, deviceId: phone.id, deviceName: phone.name, connectionType: phone.connection, missedProbes: 0,
+      });
       this.publish();
       return browser;
     });
@@ -590,7 +789,7 @@ export class MobileProvider {
         },
         ownership: 'attached',
         persistence: 'ephemeral',
-        operations: ['detach'],
+        operations: ['detach', 'access'],
         details: {
           platform, connection: phone.connection,
           ...(webview ? { appName: webview.process, ...(webview.packageId ? { packageId: webview.packageId } : {}) } : {}),
@@ -603,8 +802,10 @@ export class MobileProvider {
           picker: process.env.MEARL_IOS_SAFARI_DOWNLOAD_PICKER === '1' ? link.openPickerPage : undefined },
         link.headerRules, phone.connection === 'simulator') : undefined;
       const files = platform === 'android' ? new AdbFiles(phone, connection, link.endpoint) : undefined;
-      this.phones.set(browserId, { browser, link, connection, safari, webview, files, platform, deviceId: phone.id,
-        disposeSafariNative: native?.dispose, browserLaunched: !attachOnly, missedProbes: 0 });
+      this.phones.set(browserId, {
+        browser, link, connection, safari, webview, files, platform, deviceId: phone.id, deviceName: phone.name, connectionType: phone.connection,
+        disposeSafariNative: native?.dispose, browserLaunched: !attachOnly, missedProbes: 0,
+      });
       this.publish();
       return browser;
     } catch (error) {
@@ -614,18 +815,26 @@ export class MobileProvider {
   }
 
   private async disconnect(entry: AttachedPhone, release = false): Promise<void> {
+    this.screenServer.remove(entry.browser.browserId);
     if (entry.cleanup) return entry.cleanup;
+    const disconnectedOps = entry.browser.operations?.filter(op => op !== 'access');
     if (entry.native) {
       const native = entry.native;
       entry.native = undefined;
-      entry.browser = { ...entry.browser, status: 'running_disconnected', control: { kind: 'none' } };
+      entry.browser = {
+        ...entry.browser, status: 'running_disconnected', control: { kind: 'none' },
+        ...(disconnectedOps ? { operations: disconnectedOps } : {}),
+      };
       this.publish();
       await native.dispose();
       return;
     }
     if (!entry.connection && !entry.link) return;
     const connection = entry.connection;
-    entry.browser = { ...entry.browser, status: 'running_disconnected', control: { kind: 'none' } };
+    entry.browser = {
+      ...entry.browser, status: 'running_disconnected', control: { kind: 'none' },
+      ...(disconnectedOps ? { operations: disconnectedOps } : {}),
+    };
     const cleanup = async () => {
       const fileCleanup = Promise.all([entry.files?.dispose(), entry.safari?.dispose(), entry.disposeSafariNative?.()]);
       if (release) {

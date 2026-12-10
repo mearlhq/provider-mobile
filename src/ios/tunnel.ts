@@ -43,7 +43,7 @@ export class DeviceTunnel {
     readonly rsdPort: number, mtu: number) {
     this.source = ipv6(local);
     this.destination = ipv6(remote);
-    this.segmentSize = Math.min(mtu, 1500) - ipv6Size - tcpSize;
+    this.segmentSize = Math.min(mtu, 16000) - ipv6Size - tcpSize;
     void this.receive().catch(error => this.close(error instanceof Error ? error : new Error(String(error))));
   }
 
@@ -155,18 +155,43 @@ class TunnelTcp implements ByteStream {
   private readonly closed = new AbortController();
   private nextSend = randomInt(0, 2 ** 32);
   private nextReceive?: number;
+  private peerSegmentSize = 1440;
+  private unackedBytes = 0;
+  private unackedSegments = 0;
+  private ackTimer?: ReturnType<typeof setTimeout>;
   private confirm?: (acknowledged: number) => void;
   private outgoing = Promise.resolve();
 
-  constructor(private readonly tunnel: DeviceTunnel, readonly localPort: number, readonly remotePort: number) {}
+  constructor(private readonly tunnel: DeviceTunnel, readonly localPort: number, readonly remotePort: number) {
+    this.peerSegmentSize = Math.min(tunnel.segmentSize, 1440);
+  }
 
   async open(signal: AbortSignal) {
     await this.transmit(syn, Buffer.alloc(0), signal);
     if (this.nextReceive === undefined) throw new Error('The iPhone service did not establish a TCP connection.');
   }
 
+  private clearAckTimer() {
+    if (this.ackTimer) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = undefined;
+    }
+  }
+
+  private flushAck() {
+    this.clearAckTimer();
+    this.unackedBytes = 0;
+    this.unackedSegments = 0;
+    return this.packet(ack, Buffer.alloc(0));
+  }
+
   private packet(flags: number, payload: Buffer, sequence = this.nextSend) {
-    const optionsSize = flags === syn ? 4 : 0;
+    if (flags & ack) {
+      this.clearAckTimer();
+      this.unackedBytes = 0;
+      this.unackedSegments = 0;
+    }
+    const optionsSize = flags === syn ? 8 : 0;
     const packet = Buffer.alloc(tcpSize + optionsSize + payload.length);
     packet.writeUInt16BE(this.localPort);
     packet.writeUInt16BE(this.remotePort, 2);
@@ -176,8 +201,13 @@ class TunnelTcp implements ByteStream {
     packet[13] = flags;
     packet.writeUInt16BE(65535, 14);
     if (optionsSize) {
+      // MSS option (4 bytes) + NOP (1 byte) + Window Scale shift=6 (4 MB window, 3 bytes).
       packet.writeUInt16BE(0x0204, 20);
       packet.writeUInt16BE(this.tunnel.segmentSize, 22);
+      packet[24] = 0x01;
+      packet[25] = 0x03;
+      packet[26] = 0x03;
+      packet[27] = 6;
     }
     payload.copy(packet, tcpSize + optionsSize);
     return this.tunnel.send(tcp, packet);
@@ -217,12 +247,28 @@ class TunnelTcp implements ByteStream {
 
   write(data: Buffer): Promise<void> {
     const output = this.outgoing.then(async () => {
-      for (let index = 0; index < data.length; index += this.tunnel.segmentSize) {
-        await this.transmit(ack | push, data.subarray(index, index + this.tunnel.segmentSize), this.closed.signal);
+      for (let index = 0; index < data.length; index += this.peerSegmentSize) {
+        await this.transmit(ack | push, data.subarray(index, index + this.peerSegmentSize), this.closed.signal);
       }
     });
     this.outgoing = output.catch(() => {});
     return output;
+  }
+
+  private parsePeerMss(packet: Buffer, headerEnd: number) {
+    for (let offset = tcpSize; offset < headerEnd;) {
+      const kind = packet[offset];
+      if (kind === 0) break;
+      if (kind === 1) { offset += 1; continue; }
+      if (offset + 1 >= headerEnd) break;
+      const len = packet[offset + 1];
+      if (len < 2 || offset + len > headerEnd) break;
+      if (kind === 2 && len === 4) {
+        const mss = packet.readUInt16BE(offset + 2);
+        if (mss >= 536) this.peerSegmentSize = Math.min(mss, this.tunnel.segmentSize);
+      }
+      offset += len;
+    }
   }
 
   async receive(packet: Buffer) {
@@ -233,8 +279,9 @@ class TunnelTcp implements ByteStream {
     const sequence = packet.readUInt32BE(4);
     const response = packet.readUInt32BE(8);
     if (flags & syn) {
+      this.parsePeerMss(packet, start);
       if (this.nextReceive === undefined && flags & ack && response === this.nextSend) this.nextReceive = (sequence + 1) >>> 0;
-      if (this.nextReceive !== undefined) await this.packet(ack, Buffer.alloc(0));
+      if (this.nextReceive !== undefined) await this.flushAck();
       if (flags & ack) this.confirm?.(response);
       return;
     }
@@ -246,13 +293,27 @@ class TunnelTcp implements ByteStream {
       if (inOrder) {
         this.nextReceive = (sequence + payload.length + Number(Boolean(flags & fin))) >>> 0;
         this.input.push(payload);
+        this.unackedBytes += payload.length;
+        this.unackedSegments++;
+        if (flags & (push | fin) || this.unackedSegments >= 4 || this.unackedBytes >= 65_536) {
+          await this.flushAck();
+        } else if (!this.ackTimer) {
+          this.ackTimer = setTimeout(() => {
+            this.ackTimer = undefined;
+            if (!this.closed.signal.aborted && this.tunnel.active && (this.unackedSegments > 0 || this.unackedBytes > 0)) {
+              void this.flushAck().catch(() => {});
+            }
+          }, 4);
+        }
+      } else {
+        await this.flushAck();
       }
-      await this.packet(ack, Buffer.alloc(0));
       if (inOrder && flags & fin) this.fail(new Error('The iPhone closed its TCP service.'));
     }
   }
 
   fail(error: Error) {
+    this.clearAckTimer();
     this.closed.abort(error);
     this.input.end(error);
     this.tunnel.forget(this);

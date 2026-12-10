@@ -15,15 +15,20 @@
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
+  "bin": {
+    "mearl-mobile-screen-mcp": "./dist/screen-mcp-bin.js"
+  },
   "files": [
     "dist",
+    "assets",
     "native/ios-simulator",
     "README.md",
     "README.en.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsc",
+    "build:ui": "node ui/build.mjs",
+    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && node ui/build.mjs && tsc && node --input-type=module -e \"import { chmodSync } from 'node:fs'; chmodSync('dist/screen-mcp-bin.js', 0o755)\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "pnpm build"
@@ -37,8 +42,10 @@
     "ws": "8.23.1"
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "2.0.4",
     "@types/node": "^24.9.1",
     "@types/ws": "^8.18.2",
+    "esbuild": "0.28.2",
     "happy-dom": "21.0.4",
     "typescript": "^5.8.3",
     "vitest": "4.1.12"
@@ -50,16 +57,11 @@
       "protocolVersion": 3,
       "entry": "./dist/runtime.js",
       "browserType": {
-        "name": "手机设备",
+        "name": "Mobile",
         "openOperations": [
           "launch",
           "attach"
         ],
-        "locales": {
-          "en": {
-            "name": "Mobile"
-          }
-        },
         "documentationUrl": "https://github.com/mearlhq/provider-mobile#readme",
         "help": [
           "列出 iPhone：mearl browser_list --local --payload '{\"provider\":\"mobile\",\"launchForm\":{\"variant\":\"ios\",\"values\":{}}}'。",
@@ -117,6 +119,15 @@
                 "screen",
                 "app"
               ]
+            },
+            "target": {
+              "type": "string",
+              "enum": [
+                "browser",
+                "webview",
+                "attach",
+                "launch"
+              ]
             }
           },
           "required": [
@@ -130,12 +141,40 @@
           "values": {
             "platform": "android"
           },
+          "refreshOn": [
+            "target"
+          ],
           "dynamicFields": [
             "deviceId"
           ],
           "inputSchema": {
             "type": "object",
             "properties": {
+              "target": {
+                "type": "string",
+                "title": "接入目标",
+                "locales": {
+                  "en": {
+                    "title": "Target"
+                  }
+                },
+                "default": "browser",
+                "options": [
+                  {
+                    "value": "browser",
+                    "label": "Chrome 浏览器",
+                    "locales": {
+                      "en": {
+                        "label": "Chrome browser"
+                      }
+                    }
+                  },
+                  {
+                    "value": "webview",
+                    "label": "App WebView"
+                  }
+                ]
+              },
               "deviceId": {
                 "type": "string",
                 "title": "手机",
@@ -152,6 +191,7 @@
               }
             },
             "required": [
+              "target",
               "deviceId"
             ],
             "additionalProperties": false
@@ -159,24 +199,12 @@
           "variants": [
             {
               "id": "android",
-              "title": "Android Chrome",
-              "description": "通过 USB 或无线调试连接已授权的设备，Mearl 会启动 Chrome。",
+              "title": "Android 网页",
+              "description": "调试 Android Chrome 或已开启调试的 App WebView。",
               "locales": {
                 "en": {
-                  "description": "Authorize the device over USB or wireless debugging. Mearl opens Chrome."
-                }
-              },
-              "values": {
-                "platform": "android"
-              }
-            },
-            {
-              "id": "android-webview",
-              "title": "Android App WebView",
-              "description": "接入已开放调试且正在运行的 Android App 网页。",
-              "locales": {
-                "en": {
-                  "description": "Connect to a running Android App WebView that enables debugging."
+                  "title": "Android Web",
+                  "description": "Debug Android Chrome or an inspectable App WebView."
                 }
               },
               "values": {
@@ -185,25 +213,12 @@
             },
             {
               "id": "android-native",
-              "title": "Android 原生界面",
-              "description": "通过 ADB 接入设备屏幕或指定的 Android App。",
+              "title": "Android 原生",
+              "description": "通过 ADB 接入设备屏幕，或接入 / 启动指定 Android App。",
               "locales": {
                 "en": {
-                  "title": "Native Android interface",
-                  "description": "Attach the device screen or a specific Android App over ADB."
-                }
-              },
-              "values": {
-                "platform": "android",
-                "nativeApp": true
-              }
-            },
-            {
-              "id": "android-native-launch",
-              "title": "启动 Android App",
-              "locales": {
-                "en": {
-                  "title": "Launch an Android app"
+                  "title": "Android Native",
+                  "description": "Control the device screen or attach / launch a specific Android App over ADB."
                 }
               },
               "values": {
@@ -213,11 +228,12 @@
             },
             {
               "id": "ios",
-              "title": "iOS Safari",
-              "description": "选择本机 iOS 模拟器，或接入已信任这台电脑且开启 Web 检查器的 iPhone。",
+              "title": "iOS 网页",
+              "description": "调试 iOS Safari 或 App WebView（支持真机与模拟器）。",
               "locales": {
                 "en": {
-                  "description": "Choose a local iOS Simulator or a trusted iPhone with Web Inspector enabled."
+                  "title": "iOS Web",
+                  "description": "Debug iOS Safari or an inspectable App WebView on a physical iPhone or Simulator."
                 }
               },
               "values": {
@@ -226,43 +242,17 @@
             },
             {
               "id": "ios-native",
-              "title": "iOS 原生界面",
-              "description": "接入已启动的 iOS 模拟器，或通过 USB 接入已信任此 Mac 且已开启开发者模式的 iOS 27 或更新版本真机。",
+              "title": "iOS 原生",
+              "description": "控制 iOS 模拟器或 USB 真机（iOS 27+），支持接入或启动指定 App。",
               "locales": {
                 "en": {
-                  "title": "Native iOS interface",
-                  "description": "Attach to a booted iOS Simulator, or connect a trusted iPhone running iOS 27 or later over USB with Developer Mode enabled."
+                  "title": "iOS Native",
+                  "description": "Control an iOS Simulator or USB iPhone (iOS 27+), and attach or launch a specific App."
                 }
               },
               "values": {
                 "platform": "ios",
                 "nativeApp": true
-              }
-            },
-            {
-              "id": "ios-native-launch",
-              "title": "启动 iOS App",
-              "locales": {
-                "en": {
-                  "title": "Launch an iOS app"
-                }
-              },
-              "values": {
-                "platform": "ios",
-                "nativeApp": true
-              }
-            },
-            {
-              "id": "ios-webview",
-              "title": "iOS App WebView",
-              "description": "在 iPhone 或模拟器上打开 App 的目标网页，接入已开放的 Web Inspector 页面。",
-              "locales": {
-                "en": {
-                  "description": "Open the app's page on the iPhone or Simulator, then connect to its inspectable WebView."
-                }
-              },
-              "values": {
-                "platform": "ios"
               }
             }
           ]

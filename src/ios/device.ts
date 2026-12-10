@@ -139,6 +139,7 @@ export class IosDevice {
 
   close() {
     this.ax.close();
+    this.apps.close();
     this.services.close();
     this.lockdown.close();
   }

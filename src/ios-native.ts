@@ -10,7 +10,8 @@ import type { Point, Size } from './ios/core-device.js';
 import { nativeNumber, nativePng, waitForNative } from './native-actions.js';
 import { IosDevice } from './ios/device.js';
 import { IosSimulatorDevice } from './ios/simulator-device.js';
-import { bootSimulator } from './ios/simulator.js';
+import { bootSimulator, simctl } from './ios/simulator.js';
+import { parseImageDimensions, type CapturedScreenImage, type ScreenActionRequest } from './screen-server.js';
 
 const actions = ['tab_list', 'page_snapshot', 'page_click', 'page_drag', 'page_scroll', 'page_press', 'page_wait',
   'run_actions', 'browser_release'] satisfies ProviderAction[];
@@ -105,6 +106,8 @@ export class IosNative {
   private screenshotSize?: Size;
   private ownerPid?: number;
   private appPid?: number;
+  private screenTouch?: Awaited<ReturnType<IosDevice['touch']>>;
+  private screenTouchTimer?: ReturnType<typeof setTimeout>;
 
   private constructor(readonly phone: Phone, readonly appId: string | undefined,
     private readonly device: IosDevice | IosSimulatorDevice) {}
@@ -224,7 +227,36 @@ export class IosNative {
     await this.device.apps.terminate(this.ownerPid, signal);
   }
 
-  async dispose() { this.invalidate(); await this.device.close(); }
+  async dispose() {
+    this.invalidate();
+    await this.closeScreenTouch();
+    await this.device.close();
+  }
+
+  private async closeScreenTouch() {
+    if (this.screenTouchTimer) {
+      clearTimeout(this.screenTouchTimer);
+      this.screenTouchTimer = undefined;
+    }
+    const touch = this.screenTouch;
+    this.screenTouch = undefined;
+    if (touch) await touch.close().catch(() => {});
+  }
+
+  private async acquireScreenTouch(signal: AbortSignal) {
+    if (this.screenTouchTimer) {
+      clearTimeout(this.screenTouchTimer);
+      this.screenTouchTimer = undefined;
+    }
+    if (!this.screenTouch) {
+      this.screenTouch = await (this.device as IosDevice).touch(signal);
+    }
+    this.screenTouchTimer = setTimeout(() => {
+      void this.closeScreenTouch();
+    }, 20_000);
+    this.screenTouchTimer.unref?.();
+    return this.screenTouch;
+  }
   async alive() { return this.device.active(); }
 
   private async snapshot(data: Record<string, unknown>, signal: AbortSignal) {
@@ -321,6 +353,7 @@ export class IosNative {
   private async gesture(signal: AbortSignal,
     points: (screen: AxScreen) => { from: Point; to: Point; target?: AxNode; scroll?: boolean },
     duration: number, beforeSnapshot?: () => Promise<void>) {
+    await this.closeScreenTouch();
     // Open the audio-only touch session before checking the target. Session
     // setup can take long enough for the App to finish a transition.
     const touch = await this.device.touch(signal).catch(error => {
@@ -350,6 +383,7 @@ export class IosNative {
 
   private async pressKeyboard(key: unknown, modifiers: unknown, signal: AbortSignal,
     check: () => Promise<unknown> = () => this.screen(signal)) {
+    await this.closeScreenTouch();
     const usage = keyUsage(key);
     const keys = modifiers ?? [];
     if (usage === undefined || !Array.isArray(keys) || keys.length > 4 ||
@@ -483,6 +517,88 @@ export class IosNative {
       throw new PageActionPreconditionError('The iPhone screen changed. Take a fresh screenshot.');
     const scaled = (p: Point) => ({ x: p.x * screen.width / reference.width, y: p.y * screen.height / reference.height });
     return { from: scaled(first), to: scaled(last) };
+  }
+
+  async captureScreen(signal: AbortSignal): Promise<CapturedScreenImage> {
+    if (this.phone.connection === 'simulator') {
+      const bytes = await simctl(['io', this.phone.id, 'screenshot', '--type=jpeg', '-'], signal);
+      const meta = parseImageDimensions(bytes);
+      if (!meta) throw new Error('The iOS Simulator did not return a valid screenshot.');
+      this.screenshotSize = { width: meta.width, height: meta.height };
+      return { bytes, ...meta };
+    }
+    if (!this.canScreenshot) throw new PageActionPreconditionError('The iPhone does not offer its screenshot service.');
+    const bytes = await this.device.apps.screenshot(signal);
+    const meta = parseImageDimensions(bytes);
+    if (!meta) throw new Error('The iPhone did not return a valid screenshot.');
+    this.screenshotSize = { width: meta.width, height: meta.height };
+    return { bytes, ...meta };
+  }
+
+  async performScreenAction(action: ScreenActionRequest, signal: AbortSignal): Promise<void> {
+    if (this.phone.connection !== 'simulator') {
+      const unit: Size = { width: 1000, height: 1000 };
+      const unitPoint = (x: number, y: number): Point => ({
+        x: Math.max(0, Math.min(1, x)) * unit.width,
+        y: Math.max(0, Math.min(1, y)) * unit.height,
+      });
+      if (action.action === 'tap' || action.action === 'drag') {
+        const from = action.action === 'tap'
+          ? unitPoint(action.x, action.y)
+          : unitPoint(action.fromX, action.fromY);
+        const to = action.action === 'tap'
+          ? from
+          : unitPoint(action.toX, action.toY);
+        const duration = action.action === 'tap'
+          ? 45
+          : Math.round(Math.max(80, Math.min(1500, action.durationMs ?? 260)));
+        this.invalidate();
+        const touch = await this.acquireScreenTouch(signal);
+        try {
+          await touch.gesture(from, to, unit, duration, signal);
+        } catch (error) {
+          await this.closeScreenTouch();
+          throw error;
+        }
+        return;
+      }
+      if (action.action === 'home') {
+        this.invalidate();
+        const touch = await this.acquireScreenTouch(signal);
+        const keyboard = await touch.keyboard(signal);
+        try {
+          await keyboard.press(0x0b, [0xe3]);
+        } finally {
+          await keyboard.close().catch(() => {});
+        }
+        return;
+      }
+      return;
+    }
+
+    const clampPoint = (ratio: number, limit: number) =>
+      Math.max(1, Math.min(limit - 1, ratio * limit));
+    if (action.action === 'tap') {
+      await this.gesture(signal, screen => {
+        const point = { x: clampPoint(action.x, screen.width), y: clampPoint(action.y, screen.height) };
+        return { from: point, to: point };
+      }, 55);
+      return;
+    }
+    if (action.action === 'drag') {
+      const duration = Math.round(Math.max(80, Math.min(2000, action.durationMs ?? 350)));
+      await this.gesture(signal, screen => ({
+        from: { x: clampPoint(action.fromX, screen.width), y: clampPoint(action.fromY, screen.height) },
+        to: { x: clampPoint(action.toX, screen.width), y: clampPoint(action.toY, screen.height) },
+      }), duration);
+      return;
+    }
+    if (action.action === 'home') {
+      await this.gesture(signal, screen => ({
+        from: { x: screen.width / 2, y: Math.max(1, screen.height - 2) },
+        to: { x: screen.width / 2, y: screen.height * 0.55 },
+      }), 180);
+    }
   }
 
   async invoke({ action, data, deadline }: ProviderActionContext) {

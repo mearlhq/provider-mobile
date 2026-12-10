@@ -9,6 +9,7 @@ import {
 import type { ProviderAction, ProviderActionContext } from '@mearl/provider';
 import { executable, type Phone } from './devices.js';
 import { nativeNumber, nativePng, waitForNative } from './native-actions.js';
+import { parseImageDimensions, type CapturedScreenImage, type ScreenActionRequest } from './screen-server.js';
 
 const exec = promisify(execFile);
 const tabId = 1;
@@ -237,6 +238,51 @@ export class AndroidNative {
   async alive() { return (await this.call(['get-state'], AbortSignal.timeout(2500))).toString().trim() === 'device'; }
   invalidate() { this.refs.clear(); this.screenshotSize = undefined; }
   async dispose() { this.invalidate(); }
+
+  async captureScreen(signal: AbortSignal): Promise<CapturedScreenImage> {
+    const bytes = await this.call(['exec-out', 'screencap', '-p'], signal);
+    const meta = parseImageDimensions(bytes);
+    if (!meta) throw new Error('The Android device did not return a valid screenshot.');
+    this.screenshotSize = { width: meta.width, height: meta.height };
+    return { bytes, ...meta };
+  }
+
+  async performScreenAction(
+    action: ScreenActionRequest,
+    frameSize: { width: number; height: number } | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const resolveSize = async () => {
+      if (frameSize && frameSize.width > 0 && frameSize.height > 0) return frameSize;
+      const size = await this.shell('wm size', signal);
+      const match = [...size.matchAll(/(?:Override|Physical) size:\s*(\d+)x(\d+)/g)].at(-1);
+      if (!match) throw new Error('Android did not report a screen size.');
+      return { width: Number(match[1]), height: Number(match[2]) };
+    };
+    const clampPixel = (ratio: number, limit: number) =>
+      Math.max(0, Math.min(limit - 1, Math.round(ratio * (limit - 1))));
+    let command: string;
+    if (action.action === 'home') {
+      command = 'keyevent 3';
+    } else if (action.action === 'back') {
+      command = 'keyevent 4';
+    } else if (action.action === 'tap') {
+      const size = await resolveSize();
+      command = `tap ${clampPixel(action.x, size.width)} ${clampPixel(action.y, size.height)}`;
+    } else if (action.action === 'drag') {
+      const size = await resolveSize();
+      const duration = Math.round(Math.max(80, Math.min(2000, action.durationMs ?? 350)));
+      command = `swipe ${clampPixel(action.fromX, size.width)} ${clampPixel(action.fromY, size.height)} `
+        + `${clampPixel(action.toX, size.width)} ${clampPixel(action.toY, size.height)} ${duration}`;
+    } else {
+      return;
+    }
+    this.invalidate();
+    const output = await this.shell(`input ${command}`, signal);
+    if (/exception|error|usage:|unknown command/i.test(output)) {
+      throw new Error('Android rejected the input command.');
+    }
+  }
 
   private async tree(signal: AbortSignal) {
     const foreground = await this.assertForeground(signal);

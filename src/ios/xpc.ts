@@ -151,12 +151,17 @@ function increment(bytes: number) {
 const windowSize = 16 * 1024 * 1024;
 const defaultPeerWindow = 65535;
 const maxDataFrame = 16384;
-const initialSettings = Buffer.from([0, 3, 0, 0, 0, 100, 0, 4, 1, 0, 0, 0]);
+// MAX_CONCURRENT_STREAMS=100, INITIAL_WINDOW_SIZE=16MiB, MAX_FRAME_SIZE=1MiB.
+const initialSettings = Buffer.from([
+  0, 3, 0, 0, 0, 100,
+  0, 4, 1, 0, 0, 0,
+  0, 5, 0, 16, 0, 0,
+]);
 const hostIdentity = new XpcUuid();
 
 export class RemoteXpc {
   private id = 3n;
-  private readonly input = new Map<number, Buffer>();
+  private readonly input = new Map<number, { chunks: Buffer[]; length: number }>();
   private readonly values: XpcRecord[] = [];
   private readonly window = new Map<number, number>();
   private peerInitialWindow = defaultPeerWindow;
@@ -274,24 +279,44 @@ export class RemoteXpc {
   }
 
   private decodeData(stream: number, body: Buffer) {
-    const previous = this.input.get(stream);
-    let data = previous ? Buffer.concat([previous, body]) : body;
-    while (data.length >= 24) {
-      if (data.readUInt32LE() !== wrapperMagic) throw new Error('Invalid RemoteXPC message.');
-      const size = data.readBigUInt64LE(8);
+    let state = this.input.get(stream);
+    if (!state) {
+      state = { chunks: [body], length: body.length };
+      this.input.set(stream, state);
+    } else {
+      state.chunks.push(body);
+      state.length += body.length;
+    }
+
+    while (state.length >= 24) {
+      let header = state.chunks[0];
+      if (header.length < 24) {
+        const merged = Buffer.concat(state.chunks, state.length);
+        state.chunks = [merged];
+        header = merged;
+      }
+      if (header.readUInt32LE(0) !== wrapperMagic) throw new Error('Invalid RemoteXPC message.');
+      const size = header.readBigUInt64LE(8);
       if (size > BigInt(windowSize)) throw new Error('RemoteXPC message is too large.');
       const end = Number(size) + 24;
-      if (data.length < end) break;
+      if (state.length < end) break;
+
+      const data = state.chunks.length === 1 ? state.chunks[0] : Buffer.concat(state.chunks, state.length);
       if (size) {
         if (size < 12 || data.readUInt32LE(24) !== payloadMagic || data.readUInt32LE(28) !== 5)
           throw new Error('Invalid RemoteXPC payload.');
         const value = xpcRecord(new XpcReader(data.subarray(32, end)).value());
         if (Object.keys(value).length) this.values.push(value);
       }
-      data = data.subarray(end);
+      const remaining = data.subarray(end);
+      if (remaining.length) {
+        state.chunks = [remaining];
+        state.length = remaining.length;
+      } else {
+        this.input.delete(stream);
+        return;
+      }
     }
-    if (data.length) this.input.set(stream, data);
-    else this.input.delete(stream);
   }
 
   close() { this.wire.close(); }

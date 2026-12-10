@@ -49,7 +49,13 @@ function processId(value: Xpc | undefined) {
 export interface NativeProcess { pid: number; path?: string; bundleId?: string }
 
 export class NativeAppService {
+  private screenshotXpc?: RemoteXpc;
   constructor(private readonly services: DeviceServices) {}
+
+  close() {
+    this.screenshotXpc?.close();
+    this.screenshotXpc = undefined;
+  }
 
   async launch(bundleId: string, signal: AbortSignal, url?: string) {
     const service = await this.services.xpc(appService, signal);
@@ -102,12 +108,23 @@ export class NativeAppService {
   }
 
   async screenshot(signal: AbortSignal) {
-    const service = await this.services.xpc(screenshotService, signal);
-    try {
-      const output = xpcRecord(await invoke(service, 'capturescreenshot', { displayUniqueID: null, requestedFormat: 'png' }, signal));
-      if (!Buffer.isBuffer(output.image)) throw new Error('The iPhone did not return a PNG image.');
-      return output.image;
-    } finally { service.close(); }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let service = this.screenshotXpc;
+      if (!service) {
+        service = await this.services.xpc(screenshotService, signal);
+        this.screenshotXpc = service;
+      }
+      try {
+        const output = xpcRecord(await invoke(service, 'capturescreenshot', { displayUniqueID: null, requestedFormat: 'png' }, signal));
+        if (!Buffer.isBuffer(output.image)) throw new Error('The iPhone did not return a PNG image.');
+        return output.image;
+      } catch (error) {
+        if (this.screenshotXpc === service) this.screenshotXpc = undefined;
+        service.close();
+        if (attempt === 1 || signal.aborted) throw error;
+      }
+    }
+    throw new Error('The iPhone did not return a PNG image.');
   }
 }
 

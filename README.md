@@ -22,7 +22,15 @@ npx @mearl/setup provider install @mearl/provider-mobile
 
 ## 使用
 
-- **浏览器管理器**：打开「浏览器管理器 → 新增 → 手机设备」，选择 Android Chrome、iOS Safari、App WebView 或原生界面（仅一台设备就绪时自动选中），结束后选择「断开接入」。
+- **浏览器管理器**：打开「浏览器管理器 → 新增 → Mobile」，选择 Android Chrome、iOS Safari、App WebView 或原生界面（仅一台设备就绪时自动选中）；点击实例卡片上的「复制浏览器访问地址」按钮可按需获取本地实时画面链接并在浏览器中打开，结束后选择「断开接入」。
+- **Codex / Antigravity 嵌入式实时画面（MCP App）**：内置轻量 MCP App 服务（仅暴露 1 个模型可见工具 `mobile_screen` 及 2 个界面专用工具），原生目标支持直接点按、拖动、滚轮滑动、Home/Back 与截图复制，网页目标支持实时预览、刷新与截图复制：
+
+```sh
+mearl-mobile-screen-mcp install           # 同时注册到 Antigravity 与 Codex
+mearl-mobile-screen-mcp install codex     # 仅注册 Codex
+mearl-mobile-screen-mcp install antigravity # 仅安装 Antigravity 插件
+```
+
 - **CLI 与 Agent**：运行 `mearl mobile --help` 查看帮助，通过 `browser_list` 发现设备（Android 将 `variant`/`platform` 设为 `android`；App WebView 使用 `android-webview` / `ios-webview`；原生界面传 `nativeApp: true`），再用 `browser_manage` 获取 `browserId`（全程无需浏览器扩展）：
 
 ```sh

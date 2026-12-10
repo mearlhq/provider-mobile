@@ -96,7 +96,7 @@ describe('mobile Provider runtime', () => {
     expect(form.inputSchema.properties).toHaveProperty('appId');
     const browser = await runtime.launch({ platform: 'ios', nativeApp: true, appId: 'example.test.app' });
     const act = (action: 'run_actions' | 'page_eval', data: Record<string, any>) => runtime.invokeAction({ browserId: browser.browserId, action, data });
-    expect(browser).toMatchObject({ status: 'connected', ownership: 'owned', operations: ['close', 'detach'] });
+    expect(browser).toMatchObject({ status: 'connected', ownership: 'owned', operations: ['close', 'detach', 'access'] });
     expect(native).toHaveBeenCalledWith(usb, 'example.test.app', false, expect.any(AbortSignal), undefined, 'app', undefined);
     expect(openLink).not.toHaveBeenCalled();
     expect(launchBrowser).not.toHaveBeenCalled();
@@ -150,7 +150,7 @@ describe('mobile Provider runtime', () => {
       title: 'iPhone screen', owned: false, actions: ['page_screenshot', 'tab_list'], close, dispose,
     } as unknown as IosNative);
     const browser = await runtime.attach({ platform: 'ios', nativeApp: true });
-    expect(browser).toMatchObject({ ownership: 'attached', operations: ['detach'] });
+    expect(browser).toMatchObject({ ownership: 'attached', operations: ['detach', 'access'] });
     await expect(runtime.detach({ browserId: browser.browserId })).resolves.toEqual({ detached: true });
     expect(dispose).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
@@ -204,7 +204,10 @@ describe('mobile Provider runtime', () => {
   it('attaches to existing iOS App WebViews without foregrounding Safari', async () => {
     const { runtime, launchBrowser, openLink } = fixture([usb]);
     const form = await runtime.getLaunchForm({ variant: 'ios-webview', values: {} });
-    expect(form).toMatchObject({ variant: 'ios-webview', operation: 'attach', values: { platform: 'ios' } });
+    expect(form).toMatchObject({ variant: 'ios', operation: 'attach', values: { platform: 'ios' } });
+    expect(form.inputSchema.properties.target).toMatchObject({ default: 'webview' });
+    const nestedForm = await runtime.getLaunchForm({ variant: 'ios', values: { target: 'webview' } });
+    expect(nestedForm).toMatchObject({ variant: 'ios', operation: 'attach', values: { platform: 'ios' } });
     const browser = await runtime.attach({ platform: 'ios' });
     expect(launchBrowser).not.toHaveBeenCalled();
     expect(openLink).toHaveBeenCalledExactlyOnceWith('ios', usb, expect.any(AbortSignal));
@@ -226,8 +229,11 @@ describe('mobile Provider runtime', () => {
     await expect(runtime.launch({ platform: 'android', nativeApp: true })).rejects.toThrow('Supply appId');
     expect(openAndroidNative).not.toHaveBeenCalled();
     const form = await runtime.getLaunchForm({ variant: 'android-native-launch', values: {} });
-    expect(form).toMatchObject({ operation: 'launch', values: { platform: 'android', nativeApp: true } });
+    expect(form).toMatchObject({ variant: 'android-native', operation: 'launch', values: { platform: 'android', nativeApp: true } });
     expect(form.inputSchema.required).toContain('appId');
+    const nestedLaunch = await runtime.getLaunchForm({ variant: 'android-native', values: { target: 'launch' } });
+    expect(nestedLaunch).toMatchObject({ variant: 'android-native', operation: 'launch' });
+    expect(nestedLaunch.inputSchema.required).toContain('appId');
   });
 
   it('launches Android Chrome when a concurrent passive attach cannot connect', async () => {
@@ -376,7 +382,7 @@ describe('mobile Provider runtime', () => {
     expect(browser).toMatchObject({
       ownership: 'attached',
       persistence: 'ephemeral',
-      operations: ['detach'],
+      operations: ['detach', 'access'],
       details: { platform: 'android', connection: 'wifi' },
     });
     expect(JSON.stringify(browser)).not.toContain(wifi.id);
@@ -552,6 +558,48 @@ describe('mobile Provider runtime', () => {
 
     await expect(runtime.detach({ browserId: browser.browserId })).rejects.toThrow('Native Host cleanup failed');
     expect(stopLink).toHaveBeenCalledOnce();
+    await provider.stop();
+  });
+
+  it('exposes an on-demand live screen access URL and revokes it on detach', async () => {
+    const png = Buffer.alloc(32, 0);
+    Buffer.from('89504e470d0a1a0a', 'hex').copy(png, 0);
+    png.writeUInt32BE(720, 16);
+    png.writeUInt32BE(1280, 20);
+    const { provider, runtime, openAndroidNative } = fixture([usb]);
+    const performScreenAction = vi.fn(async () => {});
+    openAndroidNative.mockResolvedValueOnce({
+      title: 'Android screen',
+      owned: false,
+      actions: ['page_screenshot', 'page_click', 'tab_list'],
+      dispose: vi.fn(async () => {}),
+      invalidate: vi.fn(),
+      captureScreen: vi.fn(async () => ({ bytes: png, mimeType: 'image/png', width: 720, height: 1280 })),
+      performScreenAction,
+    } as unknown as AndroidNative);
+
+    const browser = await runtime.attach({ platform: 'android', nativeApp: true });
+    expect(browser.operations).toContain('access');
+    const access = await runtime.getAccess({ browserId: browser.browserId });
+    expect(access).toMatchObject({ kind: 'mobile-screen', sensitive: true });
+
+    const viewUrl = new URL(access.url);
+    expect(viewUrl.hostname).toBe('127.0.0.1');
+    const frameUrl = new URL('/frame', viewUrl.origin);
+    frameUrl.searchParams.set('browser', browser.browserId);
+    frameUrl.searchParams.set('token', viewUrl.searchParams.get('token')!);
+    frameUrl.searchParams.set('waitMs', '1000');
+    const frameRes = await fetch(frameUrl);
+    expect(frameRes.status).toBe(200);
+    expect(await frameRes.json()).toMatchObject({
+      browserId: browser.browserId,
+      status: 'live',
+      interactive: true,
+      frame: { width: 720, height: 1280, mimeType: 'image/png' },
+    });
+
+    await runtime.detach({ browserId: browser.browserId });
+    expect((await fetch(frameUrl)).status).toBe(401);
     await provider.stop();
   });
 });

@@ -22,7 +22,15 @@ Prepare platform tools:
 
 ## Usage
 
-- **Browser Manager**: Open **Browser Manager → New → Mobile** and pick Android Chrome, iOS Safari, an App WebView, or a native interface (auto-selected when one device is ready); choose **Detach** when finished.
+- **Browser Manager**: Open **Browser Manager → New → Mobile** and pick Android Chrome, iOS Safari, an App WebView, or a native interface (auto-selected when one device is ready); click **Copy browser access address** on a connected instance to open its on-demand localhost live screen in a browser, and choose **Detach** when finished.
+- **Embedded live screen in Codex & Antigravity (MCP App)**: Ships a lightweight MCP App server (1 model-visible tool `mobile_screen` + 2 app-only UI tools) with live viewing, refresh, and screenshot copy for all targets, plus direct tap, drag, scroll, and Home/Back controls on native targets:
+
+```sh
+mearl-mobile-screen-mcp install             # Register for both Antigravity and Codex
+mearl-mobile-screen-mcp install codex       # Codex only
+mearl-mobile-screen-mcp install antigravity # Antigravity plugin only
+```
+
 - **CLI and agents**: Run `mearl mobile --help` for usage, discover devices via `browser_list` (use `android` for Android, `android-webview` / `ios-webview` for App WebViews, or `nativeApp: true` for native UI), then call `browser_manage` to get a `browserId` (no browser extension required):
 
 ```sh
