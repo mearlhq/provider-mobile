@@ -1,4 +1,6 @@
+import { deflateSync, inflateSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { normalizePngTo8Bit } from '../native-actions.js';
 import {
   MobileScreenServer,
   parseImageDimensions,
@@ -51,6 +53,80 @@ describe('parseImageDimensions & parseScreenAction', () => {
     expect(parseScreenAction({ action: 'drag', fromX: 0.2, fromY: 0.8, toX: 0.2, toY: 0.2, durationMs: 300 }))
       .toEqual({ action: 'drag', fromX: 0.2, fromY: 0.8, toX: 0.2, toY: 0.2, durationMs: 300 });
     expect(parseScreenAction({ action: 'unknown' })).toBeUndefined();
+  });
+
+  it('downconverts 16-bit PNGs to 8-bit, strips opaque alpha, preserves color chunks, and falls back safely', () => {
+    function buildChunk(type: string, data: Buffer): Buffer {
+      const out = Buffer.alloc(12 + data.length);
+      out.writeUInt32BE(data.length, 0);
+      out.write(type, 4, 4, 'ascii');
+      data.copy(out, 8);
+      return out;
+    }
+    function build16BitPng(width: number, height: number, colorType: 2 | 6, alpha16 = 0xffff): Buffer {
+      const channels = colorType === 6 ? 4 : 3;
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(width, 0);
+      ihdr.writeUInt32BE(height, 4);
+      ihdr[8] = 16;
+      ihdr[9] = colorType;
+      const raw = Buffer.alloc(height * (1 + width * channels * 2));
+      let pos = 0;
+      for (let y = 0; y < height; y++) {
+        raw[pos++] = 0; // None filter
+        for (let x = 0; x < width; x++) {
+          const r = ((x * 7 + y * 13) & 0xff) * 257;
+          const g = ((x * 19 + y * 5) & 0xff) * 257;
+          const b = ((x * 3 + y * 29) & 0xff) * 257;
+          raw.writeUInt16BE(r, pos); pos += 2;
+          raw.writeUInt16BE(g, pos); pos += 2;
+          raw.writeUInt16BE(b, pos); pos += 2;
+          if (colorType === 6) {
+            raw.writeUInt16BE(alpha16, pos); pos += 2;
+          }
+        }
+      }
+      const cicp = Buffer.from([12, 13, 0, 1]);
+      return Buffer.concat([
+        Buffer.from('89504e470d0a1a0a', 'hex'),
+        buildChunk('IHDR', ihdr),
+        buildChunk('cICP', cicp),
+        buildChunk('IDAT', deflateSync(raw)),
+        buildChunk('IEND', Buffer.alloc(0)),
+      ]);
+    }
+
+    // 1. Opaque 16-bit RGBA shrinks to 8-bit RGB and preserves cICP.
+    const opaque16 = build16BitPng(64, 64, 6, 0xffff);
+    const opaque8 = normalizePngTo8Bit(opaque16);
+    expect(opaque8.length).toBeLessThan(opaque16.length);
+    expect(opaque8[24]).toBe(8);
+    expect(opaque8[25]).toBe(2);
+    expect(opaque8.includes(Buffer.from('cICP'))).toBe(true);
+    expect(parseImageDimensions(opaque8)).toEqual({ mimeType: 'image/png', width: 64, height: 64 });
+
+    // 2. Translucent 16-bit RGBA shrinks to 8-bit RGBA (keeps alpha channel).
+    const semi16 = build16BitPng(64, 64, 6, 0x8080);
+    const semi8 = normalizePngTo8Bit(semi16);
+    expect(semi8.length).toBeLessThan(semi16.length);
+    expect(semi8[24]).toBe(8);
+    expect(semi8[25]).toBe(6);
+
+    // 3. 8-bit PNG passes through unchanged.
+    expect(normalizePngTo8Bit(opaque8)).toBe(opaque8);
+
+    // 4. Corrupted IDAT falls back to the original buffer without throwing.
+    const corrupt = Buffer.concat([
+      Buffer.from('89504e470d0a1a0a', 'hex'),
+      buildChunk('IHDR', Buffer.from([0, 0, 0, 4, 0, 0, 0, 4, 16, 2, 0, 0, 0])),
+      buildChunk('IDAT', Buffer.from('not-valid-zlib')),
+      buildChunk('IEND', Buffer.alloc(0)),
+    ]);
+    expect(normalizePngTo8Bit(corrupt)).toBe(corrupt);
+    // Sanity check zlib roundtrip produces valid decodable IDAT.
+    const idatStart = opaque8.indexOf('IDAT') + 4;
+    const idatLen = opaque8.readUInt32BE(idatStart - 8);
+    expect(inflateSync(opaque8.subarray(idatStart, idatStart + idatLen)).length).toBe(64 * (1 + 64 * 3));
   });
 });
 

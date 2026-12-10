@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { normalizePngTo8Bit } from './native-actions.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -130,8 +131,8 @@ const BURST_WINDOW_MS = 2_500;
 const IDLE_PAUSES_MS = [350, 700, 1_150, 1_600] as const;
 const MAX_BODY_BYTES = 16 * 1024;
 const PREVIEW_COMPRESS_THRESHOLD_BYTES = 350 * 1024;
-const PREVIEW_MAX_DIMENSION = 720;
-const PREVIEW_JPEG_QUALITY = 65;
+const PREVIEW_MAX_DIMENSION = 1280;
+const PREVIEW_JPEG_QUALITY = 82;
 const MJPEG_BOUNDARY = 'mearlframe';
 const SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
 const DEFAULT_HTML_PATH = fileURLToPath(new URL('../assets/phone-screen.html', import.meta.url));
@@ -845,7 +846,8 @@ export class MobileScreenServer {
           return;
         }
         try {
-          await copyImageToSystemClipboard(sourceBytes, sourceMime);
+          const clipBytes = sourceMime === 'image/png' ? normalizePngTo8Bit(sourceBytes) : sourceBytes;
+          await copyImageToSystemClipboard(clipBytes, sourceMime);
           sendJson(res, 200, { ok: true, copied: true });
         } catch (error) {
           sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
