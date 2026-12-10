@@ -90,16 +90,25 @@ function dtxMessage(id: number, selector?: string, argument?: Plist, conversatio
   return Buffer.concat([header, ...(auxiliary ? [auxiliary] : []), selectorBytes]);
 }
 
+export class IosAccessibilityUnavailableError extends Error {
+  constructor(message = 'The foreground iOS view returned an empty accessibility tree. Use page_screenshot and point coordinates to interact with custom overlays or popups.') {
+    super(message);
+    this.name = 'IosAccessibilityUnavailableError';
+  }
+}
+
 type Fragments = { count: number; length: number; bytes: number; next: number; parts: Buffer[] };
 
 class AccessibilityConnection {
   private messageId = 1;
   private readonly messages = new Map<number, Fragments>();
+  sawEmptyDump = false;
 
   constructor(private readonly stream: ByteStream) {}
 
   async read(signal: AbortSignal): Promise<AxScreen> {
     await this.stream.write(dtxMessage(this.messageId++, 'clientNeedsAccessibility:', true));
+    let emptyDumps = 0;
     while (true) {
       const header = await this.stream.read(32, signal);
       const size = header.readUInt32LE(4);
@@ -137,8 +146,13 @@ class AccessibilityConnection {
       if (selector !== 'processDataFromRemoteDevice:') continue;
       const payloadSize = body.readUInt32LE(40);
       if (payloadSize > auxSize - 28) throw new Error('Invalid iOS accessibility payload.');
-      const screen = parseScreen(body.subarray(44, 44 + payloadSize));
-      if (screen) return screen;
+      const parsed = parseScreen(body.subarray(44, 44 + payloadSize));
+      if (parsed === 'empty') {
+        this.sawEmptyDump = true;
+        if (++emptyDumps >= 3) throw new IosAccessibilityUnavailableError();
+        continue;
+      }
+      if (parsed) return parsed;
     }
   }
 
@@ -204,11 +218,12 @@ function roleName(role: Plist, traits: bigint, app: boolean, label: string) {
   return label ? 'text' : 'generic';
 }
 
-function parseScreen(bytes: Buffer): AxScreen | undefined {
+function parseScreen(bytes: Buffer): AxScreen | 'empty' | undefined {
   let root: Plist = unarchive(bytes);
   for (let depth = 0; depth < 4 && Buffer.isBuffer(root); depth++) root = unarchive(root);
   const data = dictionary(dictionary(root)?.resultData);
   const list = data?.treeDump;
+  if (Array.isArray(list) && list.length === 0 && data?.treeDumpType === undefined) return 'empty';
   if (!Array.isArray(list) || data?.treeDumpType !== 'AXPTreeDumpTypeInitialDump') return undefined;
   const roots = new Set<string>();
   const raw = new Map<string, Record<string, Plist>>();
@@ -260,15 +275,26 @@ export class IosAccessibility {
   constructor(private readonly services: DeviceServices) {}
 
   async snapshot(signal: AbortSignal) {
+    let sawEmptyDump = false;
     for (let attempt = 0; ; attempt++) {
-      const request = AbortSignal.any([signal, AbortSignal.timeout(4200)]);
+      const request = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+      let connection: AccessibilityConnection | undefined;
       try {
         this.connection ??= new AccessibilityConnection(await this.services.connect(serviceName, request));
-        return await this.connection.read(request);
+        connection = this.connection;
+        return await connection.read(request);
       } catch (error) {
+        if (connection?.sawEmptyDump || error instanceof IosAccessibilityUnavailableError) sawEmptyDump = true;
         this.close();
-        if (attempt || signal.aborted || !(error instanceof Error)
-            || (error.name !== 'TimeoutError' && error.message !== 'The iPhone reset its TCP service.')) throw error;
+        const retryable = error instanceof Error && (
+          error.name === 'TimeoutError'
+          || error.message === 'The iPhone reset its TCP service.'
+          || error instanceof IosAccessibilityUnavailableError
+        );
+        if (attempt || signal.aborted || !retryable) {
+          if (sawEmptyDump && !signal.aborted) throw new IosAccessibilityUnavailableError();
+          throw error;
+        }
       }
     }
   }

@@ -50,6 +50,7 @@ export interface NativeProcess { pid: number; path?: string; bundleId?: string }
 
 export class NativeAppService {
   private screenshotXpc?: RemoteXpc;
+  private screenshotQueue: Promise<void> = Promise.resolve();
   constructor(private readonly services: DeviceServices) {}
 
   close() {
@@ -108,7 +109,20 @@ export class NativeAppService {
   }
 
   async screenshot(signal: AbortSignal) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    signal.throwIfAborted();
+    const previous = this.screenshotQueue;
+    let release!: () => void;
+    this.screenshotQueue = new Promise<void>(resolve => { release = resolve; });
+    try {
+      await waitForTurn(previous, signal);
+      return await this.captureScreenshotLocked(signal);
+    } finally {
+      release();
+    }
+  }
+
+  private async captureScreenshotLocked(signal: AbortSignal) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       let service = this.screenshotXpc;
       if (!service) {
         service = await this.services.xpc(screenshotService, signal);
@@ -119,13 +133,30 @@ export class NativeAppService {
         if (!Buffer.isBuffer(output.image)) throw new Error('The iPhone did not return a PNG image.');
         return output.image;
       } catch (error) {
-        if (this.screenshotXpc === service) this.screenshotXpc = undefined;
-        service.close();
-        if (attempt === 1 || signal.aborted) throw error;
+        const busy = error instanceof Error && /already in progress/i.test(error.message);
+        if (!busy) {
+          if (this.screenshotXpc === service) this.screenshotXpc = undefined;
+          service.close();
+        }
+        if (attempt === 2 || signal.aborted) throw error;
+        if (busy) await delay(180, undefined, { signal });
       }
     }
     throw new Error('The iPhone did not return a PNG image.');
   }
+}
+
+function waitForTurn(previous: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    previous.then(() => {
+      signal.removeEventListener('abort', onAbort);
+      if (signal.aborted) reject(signal.reason);
+      else resolve();
+    });
+  });
 }
 
 function varint(value: number | bigint) {

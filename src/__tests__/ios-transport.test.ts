@@ -174,3 +174,39 @@ it('refuses to replace an iPhone clipboard item that is only available by refere
   expect(request).toHaveBeenCalledOnce();
   expect(items()).toEqual(original);
 });
+
+it('serializes concurrent screenshots and retries when CoreDevice reports capture in progress', async () => {
+  const firstPng = Buffer.from('png-1');
+  const secondPng = Buffer.from('png-2');
+  let active = 0;
+  let maxActive = 0;
+  let calls = 0;
+  const request = vi.fn(async () => {
+    calls++;
+    active++;
+    maxActive = Math.max(maxActive, active);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      if (calls === 2) {
+        return {
+          'CoreDevice.error': {
+            userInfo: { NSLocalizedDescription: 'A screenshot capture is already in progress.' },
+          },
+        };
+      }
+      return { 'CoreDevice.output': { image: calls === 1 ? firstPng : secondPng } };
+    } finally {
+      active--;
+    }
+  });
+  const close = vi.fn();
+  const xpc = vi.fn().mockResolvedValue({ request, close });
+  const apps = new NativeAppService({ xpc } as unknown as DeviceServices);
+  const signal = new AbortController().signal;
+  const [a, b] = await Promise.all([apps.screenshot(signal), apps.screenshot(signal)]);
+  expect(maxActive).toBe(1);
+  expect(a).toEqual(firstPng);
+  expect(b).toEqual(secondPng);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(close).not.toHaveBeenCalled();
+});

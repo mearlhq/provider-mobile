@@ -128,7 +128,7 @@ interface TargetSession {
 const LEASE_MS = 8_000;
 const MAX_WAIT_MS = 2_500;
 const BURST_WINDOW_MS = 2_500;
-const IDLE_PAUSES_MS = [350, 700, 1_150, 1_600] as const;
+const IDLE_PAUSES_MS = [250, 500, 850, 1_200] as const;
 const MAX_BODY_BYTES = 16 * 1024;
 const PREVIEW_COMPRESS_THRESHOLD_BYTES = 350 * 1024;
 const PREVIEW_MAX_DIMENSION = 1280;
@@ -382,6 +382,12 @@ export class MobileScreenServer {
     url.searchParams.set('browser', controller.browserId);
     url.searchParams.set('token', session.token);
     return url.toString();
+  }
+
+  notifyActivity(browserId: string, burstMs = BURST_WINDOW_MS): void {
+    const session = this.sessions.get(browserId);
+    if (!session || session.removed) return;
+    this.markActive(session, burstMs);
   }
 
   remove(browserId: string): void {

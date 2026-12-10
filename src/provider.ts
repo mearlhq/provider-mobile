@@ -467,8 +467,16 @@ export class MobileProvider {
     this.deviceQueues.set(key, queued);
     const clear = () => {
       const remaining = (this.deviceBusy.get(key) ?? 1) - 1;
-      if (remaining <= 0) this.deviceBusy.delete(key);
-      else this.deviceBusy.set(key, remaining);
+      if (remaining <= 0) {
+        this.deviceBusy.delete(key);
+        for (const [browserId, entry] of this.phones) {
+          if (entry.platform === platform && entry.deviceId === deviceId) {
+            this.screenServer.notifyActivity(browserId);
+          }
+        }
+      } else {
+        this.deviceBusy.set(key, remaining);
+      }
       if (this.deviceQueues.get(key) === queued) this.deviceQueues.delete(key);
     };
     void queued.then(clear, clear);

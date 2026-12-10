@@ -43,12 +43,29 @@ function inside(point: unknown, size: Size): point is Point {
   return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < size.width && y < size.height;
 }
 
+const portraitTopInset = 54;
+const portraitBottomInset = 34;
+
 function visibleCenter(node: AxNode, size: Size): Point | undefined {
   if (!node.rect) return undefined;
   const { x, y, width, height } = node.rect;
   const left = Math.max(0, x), right = Math.min(size.width, x + width);
-  const top = Math.max(0, y), bottom = Math.min(size.height, y + height);
+  let top = Math.max(0, y), bottom = Math.min(size.height, y + height);
   if (left >= right || top >= bottom) return undefined;
+  if (size.height >= 780 && size.height > size.width) {
+    // Avoid the iOS status bar (which triggers scroll-to-top) and bottom home
+    // indicator for content nodes clipped by or crossing those system bars.
+    if (y < portraitTopInset && bottom > portraitTopInset && bottom - portraitTopInset >= 8) {
+      top = portraitTopInset;
+    } else if (y < 0 && bottom <= portraitTopInset) {
+      return undefined;
+    }
+    const safeBottom = size.height - portraitBottomInset;
+    if (y + height > size.height) {
+      if (top >= safeBottom) return undefined;
+      if (safeBottom - top >= 8) bottom = Math.min(bottom, safeBottom);
+    }
+  }
   return { x: (left + right) / 2, y: (top + bottom) / 2 };
 }
 
@@ -331,7 +348,7 @@ export class IosNative {
     const screen = await this.screen(signal);
     if (!appNodes(screen, foreground(screen)).some(node => node.id === reference.id && sameNode(reference, node)))
       throw new PageActionPreconditionError('The native iOS input changed. Take a fresh snapshot.');
-    return this.typeIntoFocus(text, clear, reference, signal, foreground);
+    return this.typeIntoFocus(text, clear, reference, signal, foreground, screen);
   }
 
   private async tapReference(reference: AxNode, signal: AbortSignal,
@@ -352,8 +369,10 @@ export class IosNative {
 
   private async gesture(signal: AbortSignal,
     points: (screen: AxScreen) => { from: Point; to: Point; target?: AxNode; scroll?: boolean },
-    duration: number, beforeSnapshot?: () => Promise<void>) {
+    duration: number, beforeSnapshot?: () => Promise<void>,
+    fallback?: (screenshot: Size | undefined) => { from: Point; to: Point; size: Size } | undefined) {
     await this.closeScreenTouch();
+    const cachedScreenshot = this.screenshotSize;
     // Open the audio-only touch session before checking the target. Session
     // setup can take long enough for the App to finish a transition.
     const touch = await this.device.touch(signal).catch(error => {
@@ -361,15 +380,32 @@ export class IosNative {
     });
     try {
       await beforeSnapshot?.();
-      const screen = await this.screen(signal);
-      if (screen.width > screen.height && this.phone.connection !== 'simulator')
-        throw new PageActionPreconditionError('Keep the iPhone in portrait orientation before sending input.');
-      const { from, to, target, scroll } = points(screen);
+      const canFallback = Boolean(fallback) && this.appPid === undefined && this.phone.connection !== 'simulator';
+      let from: Point;
+      let to: Point;
+      let size: Size;
+      let target: AxNode | undefined;
+      let scroll: boolean | undefined;
+      try {
+        const probeSignal = canFallback ? AbortSignal.any([signal, AbortSignal.timeout(2500)]) : signal;
+        const screen = await this.screen(probeSignal);
+        if (screen.width > screen.height && this.phone.connection !== 'simulator')
+          throw new PageActionPreconditionError('Keep the iPhone in portrait orientation before sending input.');
+        ({ from, to, target, scroll } = points(screen));
+        size = screen;
+      } catch (error) {
+        if (!canFallback || isPageActionPreconditionError(error) || signal.aborted) throw error;
+        const resolved = fallback!(cachedScreenshot);
+        if (!resolved) throw error;
+        if (resolved.size.width > resolved.size.height)
+          throw new PageActionPreconditionError('Keep the iPhone in portrait orientation before sending input.');
+        ({ from, to, size } = resolved);
+      }
       this.invalidate();
       try {
         if (target && 'tap' in touch) await touch.tap(target);
         else if (scroll && 'scroll' in touch) await touch.scroll(from, to);
-        else await touch.gesture(from, to, screen, duration, signal);
+        else await touch.gesture(from, to, size, duration, signal);
         await delay(250, undefined, { signal });
       } catch (error) {
         if (isPageActionPreconditionError(error)) throw error;
@@ -433,79 +469,111 @@ export class IosNative {
   }
 
   private async typeIntoFocus(text: string, clear: boolean, reference: AxNode | undefined, signal: AbortSignal,
-    foreground = (screen: AxScreen) => screen.apps[0]?.pid) {
+    foreground = (screen: AxScreen) => screen.apps[0]?.pid, initialScreen?: AxScreen) {
     if (!clear && !text.length) return { typed: true, textLength: 0 };
     if (reference && !['textbox', 'searchbox'].includes(reference.role))
       throw new PageActionPreconditionError('Use an editable iOS input from page_snapshot.');
-    const touch = await this.device.touch(signal);
+    await this.closeScreenTouch();
+    type TouchHandle = Awaited<ReturnType<typeof this.device.touch>>;
+    type KeyboardHandle = Awaited<ReturnType<TouchHandle['keyboard']>>;
+    let touch: TouchHandle | undefined;
+    let keyboard: KeyboardHandle | undefined;
+    let keyboardPromise: Promise<KeyboardHandle> | undefined;
     let dispatched = false;
     let input: AxNode | undefined;
     const simulator = 'focusedInput' in this.device ? this.device : undefined;
+    const touchPromise = this.device.touch(signal).then(handle => {
+      touch = handle;
+      keyboardPromise = handle.keyboard(signal).then(kb => {
+        keyboard = kb;
+        return kb;
+      });
+      // Prevent unhandled rejections if an earlier step throws before keyboardPromise is awaited.
+      keyboardPromise.catch(() => {});
+      return handle;
+    });
+    touchPromise.catch(() => {});
+    const screenPromise = initialScreen
+      ? Promise.resolve({ screen: initialScreen, fetchedAt: Date.now() })
+      : this.screen(signal).then(screen => ({ screen, fetchedAt: Date.now() }));
     try {
-      const keyboard = await touch.keyboard(signal);
       try {
-        let current = await this.screen(signal);
-        const foregroundNodes = (screen: AxScreen) => appNodes(screen, foreground(screen));
-        const isFocused = (node: AxNode) => node.focused || node.id === simulator?.focusedInput()?.id;
-        let focused = foregroundNodes(current).find(node => isFocused(node) && ['textbox', 'searchbox'].includes(node.role));
-        if (reference && (!focused || !sameField(reference, focused) || focused.id !== reference.id)) {
-          if (current.width > current.height && this.phone.connection !== 'simulator')
-            throw new PageActionPreconditionError('Keep the iPhone in portrait orientation when focusing by touch.');
-          const target = uniqueNode(reference, foregroundNodes(current), sameNode);
-          const point = target && visibleCenter(target, current);
-          if (!point) throw new PageActionPreconditionError('The requested iOS input moved. Take a fresh snapshot.');
-          this.invalidate();
-          dispatched = true;
-          if (target && 'tap' in touch) await touch.tap(target);
-          else await touch.gesture(point, point, current, 55, signal);
-          await delay(250, undefined, { signal });
-          this.device.ax.close();
-          current = await this.screen(signal);
-          focused = uniqueNode(reference, foregroundNodes(current), sameField);
-          if (!focused || !isFocused(focused)) throw new Error('The selected field did not report focus.');
-        }
-        if (!focused || focused.disabled || !['textbox', 'searchbox'].includes(focused.role))
-          throw new PageActionPreconditionError('Focus an editable field on the iPhone before typing.');
-        const expected = focused;
-        if (clear && !text && expected.value === '') return { typed: true, textLength: 0 };
-        const send = async () => {
-          const fresh = await this.screen(signal);
-          const field = foregroundNodes(fresh).find(node => node.id === expected.id && isFocused(node) && sameField(expected, node));
-          if (!field) throw new PageActionPreconditionError('The focused iPhone input changed before typing.');
-          signal.throwIfAborted();
-          input = field;
-          dispatched = true;
-          this.invalidate();
-          if ('typeText' in keyboard) await keyboard.typeText(text, field, clear);
-          else {
-            if (clear) await keyboard.press(0x04, [0xe3]);
-            if (text) await keyboard.commandV();
-            else await keyboard.press(0x2a);
+        try {
+          let { screen: current, fetchedAt: screenFetchedAt } = await screenPromise;
+          const foregroundNodes = (screen: AxScreen) => appNodes(screen, foreground(screen));
+          const isFocused = (node: AxNode) => node.focused || node.id === simulator?.focusedInput()?.id;
+          let focused = foregroundNodes(current).find(node => isFocused(node) && ['textbox', 'searchbox'].includes(node.role));
+          if (reference && (!focused || !sameField(reference, focused) || focused.id !== reference.id)) {
+            if (current.width > current.height && this.phone.connection !== 'simulator')
+              throw new PageActionPreconditionError('Keep the iPhone in portrait orientation when focusing by touch.');
+            const target = uniqueNode(reference, foregroundNodes(current), sameNode);
+            const point = target && visibleCenter(target, current);
+            if (!point) throw new PageActionPreconditionError('The requested iOS input moved. Take a fresh snapshot.');
+            const activeTouch = await touchPromise;
+            this.invalidate();
+            dispatched = true;
+            if (target && 'tap' in activeTouch) await activeTouch.tap(target);
+            else await activeTouch.gesture(point, point, current, 55, signal);
+            await delay(250, undefined, { signal });
+            this.device.ax.close();
+            current = await this.screen(signal);
+            screenFetchedAt = Date.now();
+            focused = uniqueNode(reference, foregroundNodes(current), sameField);
+            if (!focused || !isFocused(focused)) throw new Error('The selected field did not report focus.');
           }
-          await delay(200, undefined, { signal });
-        };
-        if (text && 'paste' in this.device) await this.device.paste(text, signal, send);
-        else await send();
+          if (!focused || focused.disabled || !['textbox', 'searchbox'].includes(focused.role))
+            throw new PageActionPreconditionError('Focus an editable field on the iPhone before typing.');
+          const expected = focused;
+          if (clear && !text && expected.value === '') return { typed: true, textLength: 0 };
+          await touchPromise;
+          const activeKeyboard = await keyboardPromise!;
+          const send = async () => {
+            let field: AxNode | undefined = expected;
+            if (Date.now() - screenFetchedAt >= 1200) {
+              const fresh = await this.screen(signal);
+              field = foregroundNodes(fresh).find(node => node.id === expected.id && isFocused(node) && sameField(expected, node));
+              if (!field) throw new PageActionPreconditionError('The focused iPhone input changed before typing.');
+            }
+            signal.throwIfAborted();
+            input = field;
+            dispatched = true;
+            this.invalidate();
+            if ('typeText' in activeKeyboard) await activeKeyboard.typeText(text, field, clear);
+            else {
+              if (clear) await activeKeyboard.press(0x04, [0xe3]);
+              if (text) await activeKeyboard.commandV();
+              else await activeKeyboard.press(0x2a);
+            }
+            await delay(200, undefined, { signal });
+          };
+          if (text && 'paste' in this.device) await this.device.paste(text, signal, send);
+          else await send();
+          if (!input) throw new Error('The iPhone did not dispatch typing.');
+          const before = input;
+          // Verify inserted text before removing the virtual keyboard so iOS does
+          // not trigger a software keyboard show animation mid-AX dump.
+          this.device.ax.close();
+          const updated = await this.screen(signal);
+          const original = updated.nodes.find(node => node.id === before.id);
+          // An editable view may be recreated when its content changes.
+          const matches = updated.nodes.filter(node => (node.focused || node.id === simulator?.focusedInput()?.id) && node.pid === before.pid
+            && node.role === before.role && node.label === before.label);
+          const field = original ?? (matches.length === 1 ? matches[0] : undefined);
+          if (clear ? field?.value !== text : !field?.value?.includes(text) || field.value === before.value)
+            throw new Error('The iPhone accessibility tree did not show the inserted text.');
+          return { typed: true, textLength: text.length };
+        } finally {
+          await touchPromise.catch(() => {});
+          const kb = keyboard ?? await keyboardPromise?.catch(() => undefined);
+          await kb?.close();
+        }
       } finally {
-        await keyboard.close();
+        await touchPromise.catch(() => {});
+        await touch?.close();
       }
-      if (!input) throw new Error('The iPhone did not dispatch typing.');
-      const before = input;
-      this.device.ax.close();
-      const updated = await this.screen(signal);
-      const original = updated.nodes.find(node => node.id === before.id);
-      // An editable view may be recreated when its content changes.
-      const matches = updated.nodes.filter(node => (node.focused || node.id === simulator?.focusedInput()?.id) && node.pid === before.pid
-        && node.role === before.role && node.label === before.label);
-      const field = original ?? (matches.length === 1 ? matches[0] : undefined);
-      if (clear ? field?.value !== text : !field?.value?.includes(text) || field.value === before.value)
-        throw new Error('The iPhone accessibility tree did not show the inserted text.');
-      return { typed: true, textLength: text.length };
     } catch (error) {
       if (!dispatched) throw error;
       throw new PageActionDispatchUncertainError('The iPhone did not confirm typing. Take a fresh snapshot before retrying.', { cause: error });
-    } finally {
-      await touch.close();
     }
   }
 
@@ -524,14 +592,12 @@ export class IosNative {
       const bytes = await simctl(['io', this.phone.id, 'screenshot', '--type=jpeg', '-'], signal);
       const meta = parseImageDimensions(bytes);
       if (!meta) throw new Error('The iOS Simulator did not return a valid screenshot.');
-      this.screenshotSize = { width: meta.width, height: meta.height };
       return { bytes, ...meta };
     }
     if (!this.canScreenshot) throw new PageActionPreconditionError('The iPhone does not offer its screenshot service.');
     const bytes = await this.device.apps.screenshot(signal);
     const meta = parseImageDimensions(bytes);
     if (!meta) throw new Error('The iPhone did not return a valid screenshot.');
-    this.screenshotSize = { width: meta.width, height: meta.height };
     return { bytes, ...meta };
   }
 
@@ -638,7 +704,14 @@ export class IosNative {
       validate(action, data, ['key', 'modifiers', 'pressMode']);
       if (data.pressMode !== undefined && !['auto', 'keyboard'].includes(String(data.pressMode)))
         throw new PageActionPreconditionError('Use pressMode auto or keyboard for an iOS native target.');
-      return this.pressKeyboard(data.key, data.modifiers, signal);
+      const allowAxFallback = this.appPid === undefined && this.phone.connection !== 'simulator';
+      return this.pressKeyboard(data.key, data.modifiers, signal, allowAxFallback ? async () => {
+        try {
+          await this.screen(AbortSignal.any([signal, AbortSignal.timeout(2500)]));
+        } catch (error) {
+          if (isPageActionPreconditionError(error) || signal.aborted) throw error;
+        }
+      } : undefined);
     }
     if (action === 'page_wait') {
       validate(action, data, ['time', 'selector', 'state', 'text', 'exact', 'timeout', 'interval']);
@@ -664,7 +737,16 @@ export class IosNative {
       } else {
         if (data.selector !== undefined || data.point === undefined)
           throw new PageActionPreconditionError('Supply a snapshot ref or a screen point.');
-        await this.gesture(signal, screen => this.scalePoints(data.point, data.point, screen, this.screenshotSize), 55);
+        await this.gesture(signal,
+          screen => this.scalePoints(data.point, data.point, screen, this.screenshotSize),
+          55,
+          undefined,
+          screenshot => {
+            if (!screenshot) return undefined;
+            if (!inside(data.point, screenshot))
+              throw new PageActionPreconditionError('Supply points inside the current iPhone viewport.');
+            return { from: data.point, to: data.point, size: screenshot };
+          });
       }
       return { clicked: true };
     }
@@ -675,6 +757,7 @@ export class IosNative {
       const duration = data.durationMs ?? 600;
       if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 100 || duration > 2000)
         throw new PageActionPreconditionError('Native iOS drag duration must be 100–2000 ms.');
+      const pointDrag = typeof data.from !== 'string' && typeof data.to !== 'string';
       await this.gesture(signal, screen => {
         const nodes = appNodes(screen);
         const endpoint = (target: unknown) => {
@@ -686,7 +769,12 @@ export class IosNative {
           return point;
         };
         return { from: endpoint(data.from), to: endpoint(data.to) };
-      }, duration);
+      }, duration, undefined, pointDrag ? screenshot => {
+        if (!screenshot) return undefined;
+        if (!inside(data.from, screenshot) || !inside(data.to, screenshot))
+          throw new PageActionPreconditionError('Supply points inside the current iPhone viewport.');
+        return { from: data.from, to: data.to, size: screenshot };
+      } : undefined);
       return { dragged: true };
     }
     if (action === 'page_scroll') {
@@ -710,7 +798,15 @@ export class IosNative {
         const bottom = { x, y: y + height * 0.75 };
         return data.direction === 'down' ? { from: bottom, to: top, scroll: distance === undefined }
           : { from: top, to: bottom, scroll: distance === undefined };
-      }, 420);
+      }, 420, undefined, data.selector === undefined ? screenshot => {
+        const size = screenshot ?? (distance === undefined ? { width: 1000, height: 1000 } : undefined);
+        if (!size) return undefined;
+        const x = size.width / 2;
+        const end = distance === undefined ? size.height * 0.29 : Math.max(size.height * 0.15, size.height * 0.75 - distance);
+        const top = { x, y: end };
+        const bottom = { x, y: size.height * 0.75 };
+        return data.direction === 'down' ? { from: bottom, to: top, size } : { from: top, to: bottom, size };
+      } : undefined);
       return { scrolled: true, direction: data.direction };
     }
     throw new PageActionPreconditionError(`${action} is unavailable for native iOS App targets.`);

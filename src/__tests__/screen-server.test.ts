@@ -434,4 +434,54 @@ describe('MobileScreenServer', () => {
     expect(frameJson.error).toBeNull();
     expect(frameJson.frame?.data).toBe(fakePng(300, 600, 9).toString('base64'));
   });
+
+  it('wakes an idle capture loop immediately when external device activity finishes', async () => {
+    const server = new MobileScreenServer({
+      leaseMs: 3_000,
+      htmlLoader: () => '<!doctype html>',
+    });
+    servers.push(server);
+
+    let version = 1;
+    let captures = 0;
+    const controller: ScreenTargetController = {
+      browserId: 'ios-native:wake-test',
+      title: 'iPhone screen',
+      platform: 'ios',
+      connection: 'usb',
+      targetKind: 'native',
+      interactive: true,
+      capabilities: { tap: true, drag: true, home: true, back: false },
+      frameIntervalMs: 1_500,
+      isConnected: () => true,
+      capture: async () => {
+        captures++;
+        return { bytes: fakePng(300, 600, version), mimeType: 'image/png', width: 300, height: 600 };
+      },
+    };
+
+    const accessUrl = new URL(await server.getAccessUrl(controller));
+    const token = accessUrl.searchParams.get('token')!;
+    const frameUrl = new URL('/frame', accessUrl.origin);
+    frameUrl.searchParams.set('browser', controller.browserId);
+    frameUrl.searchParams.set('token', token);
+    frameUrl.searchParams.set('waitMs', '1000');
+
+    const first = await (await fetch(frameUrl)).json() as { frame: { seq: number } | null };
+    expect(first.frame?.seq).toBe(1);
+    const beforeWake = captures;
+
+    // Loop is now sleeping for 1.5s; notifyActivity should wake it immediately.
+    version = 2;
+    const nextUrl = new URL(frameUrl.toString());
+    nextUrl.searchParams.set('afterSeq', String(first.frame!.seq));
+    nextUrl.searchParams.set('waitMs', '800');
+    const startedAt = Date.now();
+    const pending = fetch(nextUrl);
+    server.notifyActivity(controller.browserId);
+    const second = await (await pending).json() as { frame: { seq: number } | null };
+    expect(second.frame?.seq).toBe(2);
+    expect(captures).toBeGreaterThan(beforeWake);
+    expect(Date.now() - startedAt).toBeLessThan(400);
+  });
 });

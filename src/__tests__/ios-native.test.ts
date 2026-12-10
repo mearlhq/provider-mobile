@@ -40,7 +40,7 @@ function fixture() {
   const locked = vi.fn(async () => false);
   vi.spyOn(IosDevice, 'open').mockResolvedValue({ ax: { snapshot, close: vi.fn() }, apps: { launch, terminate, screenshot },
     appProcesses, touch, paste, close, locked, canScreenshot: true, canType: true } as unknown as IosDevice);
-  return { screen, snapshot, launch, terminate, appProcesses, gesture, closeMedia, locked, commandV, press, closeKeyboard };
+  return { screen, snapshot, launch, terminate, appProcesses, gesture, closeMedia, locked, commandV, press, closeKeyboard, paste };
 }
 
 const signal = () => new AbortController().signal;
@@ -189,14 +189,21 @@ it('confirms Unicode text after a focused editable view is recreated', async () 
   const target = await IosNative.open(phone, undefined, true, signal());
   try {
     await expect(type(target)).resolves.toEqual({ typed: true, textLength: 3 });
+    expect(snapshot).toHaveBeenCalledTimes(2);
     expect(commandV).toHaveBeenCalledOnce();
     expect(closeKeyboard).toHaveBeenCalledBefore(closeMedia);
   } finally { await target.dispose(); }
 });
 
 it('does not dispatch a paste after the active field loses focus', async () => {
-  const { screen, snapshot, commandV, closeKeyboard, closeMedia } = fixture();
+  const { screen, snapshot, commandV, closeKeyboard, closeMedia, paste } = fixture();
+  let now = 1_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
   snapshot.mockResolvedValueOnce({ ...screen, nodes: [app, field] });
+  paste.mockImplementationOnce(async (_text, _signal, send) => {
+    now += 1500;
+    await send();
+  });
   const target = await IosNative.open(phone, undefined, true, signal());
   try {
     await expect(type(target)).rejects.toThrow('focused iPhone input changed');
@@ -304,5 +311,84 @@ it('scopes a hosted snapshot to its foreground app and rejects reused native con
     expect(gesture).not.toHaveBeenCalled();
     snapshot.mockResolvedValue({ ...screen, apps: [{ ...app, pid: 21 }], nodes: [foreign] });
     await expect(target.hostedSnapshot(appId, {}, () => '@e500')).rejects.toThrow('foreground');
+  } finally { await target.dispose(); }
+});
+
+it('falls back to screenshot coordinates when accessibility is unavailable on a custom overlay', async () => {
+  const { snapshot, gesture, locked } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    await target.invoke({ browserId: 'ios-native', action: 'page_screenshot', data: { tabId: 1 } });
+    snapshot.mockRejectedValueOnce(new Error('The foreground iOS view returned an empty accessibility tree.'));
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, point: { x: 603, y: 2120 } } }))
+      .resolves.toEqual({ clicked: true });
+    expect(gesture).toHaveBeenCalledExactlyOnceWith(
+      { x: 603, y: 2120 },
+      { x: 603, y: 2120 },
+      { width: 1206, height: 2622, format: 'png', size: 24, title: 'iPhone screen' },
+      55,
+      expect.any(AbortSignal),
+    );
+    // Without a fresh screenshot, point click does not guess coordinates when AX fails.
+    snapshot.mockRejectedValueOnce(new Error('The foreground iOS view returned an empty accessibility tree.'));
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, point: { x: 201, y: 707 } } }))
+      .rejects.toThrow('empty accessibility tree');
+    // Still refuses to dispatch when the device is locked even after a screenshot.
+    await target.invoke({ browserId: 'ios-native', action: 'page_screenshot', data: { tabId: 1 } });
+    snapshot.mockRejectedValueOnce(new Error('The foreground iOS view returned an empty accessibility tree.'));
+    locked.mockResolvedValueOnce(true);
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, point: { x: 603, y: 2120 } } }))
+      .rejects.toThrow('The iPhone is locked');
+    expect(gesture).toHaveBeenCalledOnce();
+  } finally { await target.dispose(); }
+});
+
+it('does not let live screen preview capture overwrite screenshot coordinate scaling', async () => {
+  const { gesture, screen } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    await target.captureScreen(signal());
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, point: { x: 201, y: 437 } } }))
+      .resolves.toEqual({ clicked: true });
+    expect(gesture).toHaveBeenCalledExactlyOnceWith({ x: 201, y: 437 }, { x: 201, y: 437 }, screen, 55, expect.any(AbortSignal));
+  } finally { await target.dispose(); }
+});
+
+it('avoids tapping the iOS status bar or home indicator on partially scrolled cards', async () => {
+  const { screen, snapshot, gesture } = fixture();
+  const hiddenUnderStatusBar: AxNode = { ...button, id: '914:10', label: 'Hidden top card', rect: { x: 20, y: -180, width: 180, height: 220 } };
+  const clippedTopCard: AxNode = { ...button, id: '914:11', label: 'Clipped top card', rect: { x: 20, y: -140, width: 180, height: 220 } };
+  const clippedBottomCard: AxNode = { ...button, id: '914:12', label: 'Clipped bottom card', rect: { x: 20, y: 800, width: 180, height: 120 } };
+  snapshot.mockResolvedValue({ ...screen, nodes: [app, hiddenUnderStatusBar, clippedTopCard, clippedBottomCard] });
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    const first = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    expect(first.snapshot).not.toMatch(/@e\d+ \[button "Hidden top card"\]/);
+    const topRef = first.snapshot.match(/(@e\d+) \[button "Clipped top card"\]/)?.[1];
+    expect(topRef).toBeDefined();
+    await target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector: topRef } });
+    // Visible area below 54pt status bar is [54, 80] -> center y = 67 (not 40 which triggers scroll-to-top).
+    expect(gesture).toHaveBeenLastCalledWith({ x: 110, y: 67 }, { x: 110, y: 67 }, expect.anything(), 55, expect.any(AbortSignal));
+
+    const second = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    const bottomRef = second.snapshot.match(/(@e\d+) \[button "Clipped bottom card"\]/)?.[1];
+    expect(bottomRef).toBeDefined();
+    await target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector: bottomRef } });
+    // Visible area above 34pt home indicator is [800, 840] -> center y = 820.
+    expect(gesture).toHaveBeenLastCalledWith({ x: 110, y: 820 }, { x: 110, y: 820 }, expect.anything(), 55, expect.any(AbortSignal));
+  } finally { await target.dispose(); }
+});
+
+it('closes cached live screen touch and cleans up keyboard when initial snapshot fails during page_type', async () => {
+  const { snapshot, closeKeyboard, closeMedia } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    await target.performScreenAction({ action: 'tap', x: 0.5, y: 0.5 }, signal());
+    snapshot.mockRejectedValueOnce(new Error('Accessibility snapshot failed'));
+    await expect(type(target)).rejects.toThrow('Accessibility snapshot failed');
+    expect(closeKeyboard).toHaveBeenCalledOnce();
+    expect(closeMedia).toHaveBeenCalledTimes(2);
+    expect(closeMedia.mock.invocationCallOrder[0]!).toBeLessThan(closeKeyboard.mock.invocationCallOrder[0]!);
+    expect(closeKeyboard.mock.invocationCallOrder[0]!).toBeLessThan(closeMedia.mock.invocationCallOrder[1]!);
   } finally { await target.dispose(); }
 });

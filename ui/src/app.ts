@@ -573,10 +573,10 @@ async function pollLoop(): Promise<void> {
       } else if (!isStandalone) {
         if (gotNewFrame) {
           idlePolls = 0;
-          nextDelay = 60;
+          nextDelay = 20;
         } else {
           idlePolls = Math.min(3, idlePolls + 1);
-          nextDelay = idlePolls === 1 ? 120 : idlePolls === 2 ? 300 : 600;
+          nextDelay = idlePolls === 1 ? 40 : idlePolls === 2 ? 80 : 120;
         }
       }
     } else {

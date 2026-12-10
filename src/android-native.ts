@@ -243,7 +243,6 @@ export class AndroidNative {
     const bytes = await this.call(['exec-out', 'screencap', '-p'], signal);
     const meta = parseImageDimensions(bytes);
     if (!meta) throw new Error('The Android device did not return a valid screenshot.');
-    this.screenshotSize = { width: meta.width, height: meta.height };
     return { bytes, ...meta };
   }
 
