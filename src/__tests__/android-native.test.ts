@@ -91,6 +91,40 @@ it('delivers a quoted deep link to the requested package even when the App is al
   ]);
 });
 
+it('reports when no exported activity accepts a launch URL', async () => {
+  const url = 'secret://one-time-token';
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (command?.startsWith('pidof')) return Buffer.from('');
+    if (command?.startsWith('am start')) {
+      const error = new Error(`Command failed: am start ${url}`);
+      Object.assign(error, {
+        stderr: Buffer.from('Error: Activity not started, unable to resolve Intent { dat=secret://one-time-token }\n'),
+      });
+      throw error;
+    }
+    return Buffer.alloc(0);
+  });
+  const error = await AndroidNative.open(phone, appId, false, new AbortController().signal, undefined, undefined, url, run)
+    .then(() => undefined, failure => failure);
+  expect(error).toMatchObject({
+    message: expect.stringContaining('No exported activity in this app accepts the URL.'),
+    pageActionFailureStage: 'precondition',
+  });
+  expect(String(error)).not.toContain('one-time-token');
+});
+
+it('keeps the system reason when a URL launch fails for another cause', async () => {
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (command?.startsWith('pidof')) return Buffer.from('');
+    if (command?.startsWith('am start')) throw new Error('device offline');
+    return Buffer.alloc(0);
+  });
+  await expect(AndroidNative.open(phone, appId, false, new AbortController().signal, undefined, undefined, 'exampleapp://detail', run))
+    .rejects.toThrow('device offline');
+});
+
 it('falls back to dumpsys window windows on older Android when displays omits mCurrentFocus', async () => {
   const run = vi.fn(async ([mode, command]: string[]) => {
     if (mode === 'get-state') return Buffer.from('device\n');

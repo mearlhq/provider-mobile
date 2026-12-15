@@ -62,7 +62,7 @@ mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
 
 ## 通过链接启动原生 App 与切换目标
 
-- **带链接启动**：`browser_manage launch` 同时传 `nativeApp: true`、`appId`（Android 包名 / iOS Bundle ID）与 `url`（真机 iOS 经 CoreDevice，模拟器经 `simctl openurl`）：
+- **带链接启动**：`browser_manage launch` 同时传 `nativeApp: true`、`appId`（Android 包名 / iOS Bundle ID）与 `url`（真机 iOS 经 CoreDevice，模拟器经 `simctl openurl`）。Android 原样发送 `ACTION_VIEW`，链接必须由该包已导出的 Activity 接收；没有可接收的导出 Activity 时返回 precondition，不会改写链接：
 
 ```sh
 mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true,"appId":"com.example.app","url":"exampleapp://detail/123"}}'

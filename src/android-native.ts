@@ -109,6 +109,18 @@ function sameTarget(previous: Node, node: Node) {
     previous.rect?.right === node.rect?.right && previous.rect?.bottom === node.rect?.bottom;
 }
 function quote(argument: string) { return "'" + argument.replaceAll("'", "'\\''") + "'"; }
+function commandOutput(error: unknown) {
+  if (!error || typeof error !== 'object') return String(error ?? '');
+  const { stdout, stderr, message } = error as { stdout?: unknown; stderr?: unknown; message?: unknown };
+  return [stdout, stderr, message].map(part =>
+    Buffer.isBuffer(part) ? part.toString('utf8') : typeof part === 'string' ? part : '').join('\n');
+}
+function rejectedUrlLaunch(output: string) {
+  if (!/unable to resolve Intent|No activity found|not exported/i.test(output)) return;
+  return new PageActionPreconditionError(
+    'No exported activity in this app accepts the URL. Pass a link an exported activity handles.',
+  );
+}
 
 const keyCodes: Record<string, number> = {
   enter: 66, return: 66, escape: 111, esc: 111, back: 4, backspace: 67, delete: 112, tab: 61,
@@ -207,8 +219,17 @@ export class AndroidNative {
       if (!component) throw new PageActionPreconditionError('No launchable main activity was found for this Android package.');
       intent = `-n ${quote(component)}`;
     }
-    const result = await this.shell(`am start -W --user current ${intent}`, signal);
-    if (!/^Status:\s*ok\s*$/m.test(result)) throw new PageActionDispatchUncertainError('Android did not confirm launching the App.');
+    let result: string;
+    try {
+      result = await this.shell(`am start -W --user current ${intent}`, signal);
+    } catch (error) {
+      const rejected = url !== undefined ? rejectedUrlLaunch(commandOutput(error)) : undefined;
+      throw rejected ?? error;
+    }
+    if (!/^Status:\s*ok\s*$/m.test(result)) {
+      const rejected = url !== undefined ? rejectedUrlLaunch(result) : undefined;
+      throw rejected ?? new PageActionDispatchUncertainError('Android did not confirm launching the App.');
+    }
     if (own && !previous && /^LaunchState:\s*COLD\s*$/mi.test(result)) this.ownerPid = await this.getPid(appId, signal);
   }
 

@@ -62,7 +62,7 @@ Supports accessibility `@eN` clicks, typing, and drags plus coordinate gestures,
 
 ## Launching native apps with URLs and switching targets
 
-- **Launch with URL**: Call `browser_manage launch` with `nativeApp: true`, `appId` (Android package name / iOS bundle ID), and `url` (CoreDevice on physical iPhones, `simctl openurl` on simulators):
+- **Launch with URL**: Call `browser_manage launch` with `nativeApp: true`, `appId` (Android package name / iOS bundle ID), and `url` (CoreDevice on physical iPhones, `simctl openurl` on simulators). Android sends `ACTION_VIEW` unchanged and requires an exported activity in that package to accept it. When none does, the call returns a precondition error and does not rewrite the link:
 
 ```sh
 mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true,"appId":"com.example.app","url":"exampleapp://detail/123"}}'
