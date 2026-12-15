@@ -62,10 +62,11 @@ Supports accessibility `@eN` clicks, typing, and drags plus coordinate gestures,
 
 ## Launching native apps with URLs and switching targets
 
-- **Launch with URL**: Call `browser_manage launch` with `nativeApp: true`, `appId` (Android package name / iOS bundle ID), and `url` (CoreDevice on physical iPhones, `simctl openurl` on simulators). Android sends `ACTION_VIEW` unchanged and requires an exported activity in that package to accept it. When none does, the call returns a precondition error and does not rewrite the link:
+- **Launch with URL**: Call `browser_manage launch` with `nativeApp: true`, `appId` (Android package name / iOS bundle ID), and `url` (CoreDevice on physical iPhones, `simctl openurl` on simulators). Android sends `ACTION_VIEW` unchanged and requires an exported activity in that package to accept it. When none does, the call returns a precondition error and does not rewrite the link. When a component or category is required, pass generic `activity` (class name or `package/class`) and `categories` (for example `BROWSABLE`). The provider does not embed app-specific rules:
 
 ```sh
 mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true,"appId":"com.example.app","url":"exampleapp://detail/123"}}'
+mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"android","nativeApp":true,"appId":"com.example.app","url":"https://example.com/","activity":"com.example.app.BrowserActivity","categories":["BROWSABLE"]}}'
 ```
 
 - **Switching native and web targets**: Native and web targets on the same device have separate `browserId` values. Launch the native target again to bring the app to the foreground, and re-run `tab_list` / `page_snapshot` after switching. Unlock or reconnect before re-attaching if the screen locks or the connection drops.

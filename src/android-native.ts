@@ -18,10 +18,17 @@ const actions = [
   'page_scroll', 'page_press', 'page_type', 'page_wait', 'run_actions',
 ] satisfies ProviderAction[];
 const packageName = /^[a-zA-Z_][\w]*(\.[a-zA-Z_][\w]*)+$/;
+const activityName = /^(\.[\w.$]+|[\w.]+)$/;
+const categoryName = /^[A-Za-z][\w.]*$/;
 type NativeMode = 'app' | 'screen';
 type Point = { x: number; y: number };
 type Rect = { left: number; top: number; right: number; bottom: number };
 type Adb = (args: string[], signal: AbortSignal) => Promise<Buffer>;
+/** Optional Android VIEW extras. Callers supply them; this provider does not map apps. */
+export type AndroidUrlIntent = {
+  activity?: string;
+  categories?: string[];
+};
 interface Node {
   children: Node[];
   path: string;
@@ -118,8 +125,50 @@ function commandOutput(error: unknown) {
 function rejectedUrlLaunch(output: string) {
   if (!/unable to resolve Intent|No activity found|not exported/i.test(output)) return;
   return new PageActionPreconditionError(
-    'No exported activity in this app accepts the URL. Pass a link an exported activity handles.',
+    'No exported activity in this app accepts the URL. Pass a link an exported activity handles, or supply activity.',
   );
+}
+export function resolveAndroidActivity(appId: string, activity: string) {
+  if (/^[\w.]+\/[\w.$]+$/.test(activity)) {
+    const pkg = activity.slice(0, activity.indexOf('/'));
+    if (pkg !== appId) throw new PageActionPreconditionError('activity must belong to the launched Android package.');
+    return activity;
+  }
+  if (!activityName.test(activity)) {
+    throw new PageActionPreconditionError('Supply activity as package/class or a class name in the launched package.');
+  }
+  return `${appId}/${activity}`;
+}
+export function resolveAndroidCategory(category: string) {
+  if (!categoryName.test(category)) throw new PageActionPreconditionError('Supply a valid Android intent category.');
+  return category.includes('.') ? category : `android.intent.category.${category}`;
+}
+function androidUrlIntent(appId: string, url: string, intent?: AndroidUrlIntent) {
+  const parts = [`-a android.intent.action.VIEW -d ${quote(url)}`];
+  for (const category of intent?.categories ?? []) parts.push(`-c ${quote(resolveAndroidCategory(category))}`);
+  if (intent?.activity !== undefined) parts.push(`-n ${quote(resolveAndroidActivity(appId, intent.activity))}`);
+  else parts.push(`-p ${appId}`);
+  return parts.join(' ');
+}
+function readAndroidUrlIntent(intent?: AndroidUrlIntent) {
+  if (!intent) return;
+  if (intent.activity !== undefined) {
+    if (typeof intent.activity !== 'string' || !intent.activity.trim())
+      throw new PageActionPreconditionError('activity must be a non-empty string.');
+  }
+  if (intent.categories !== undefined) {
+    if (!Array.isArray(intent.categories) || intent.categories.length === 0 || intent.categories.length > 8)
+      throw new PageActionPreconditionError('categories must be a non-empty array of at most 8 strings.');
+    for (const category of intent.categories) {
+      if (typeof category !== 'string' || !category.trim())
+        throw new PageActionPreconditionError('Each intent category must be a non-empty string.');
+    }
+  }
+  if (intent.activity === undefined && intent.categories === undefined) return;
+  return {
+    ...(intent.activity !== undefined ? { activity: intent.activity.trim() } : {}),
+    ...(intent.categories !== undefined ? { categories: intent.categories.map(category => category.trim()) } : {}),
+  };
 }
 
 const keyCodes: Record<string, number> = {
@@ -154,17 +203,23 @@ export class AndroidNative {
   ) {}
 
   static async open(phone: Phone, appId: string | undefined, attachOnly: boolean,
-    signal: AbortSignal, deadline?: number, mode: NativeMode = appId ? 'app' : 'screen', url?: string, run?: Adb) {
+    signal: AbortSignal, deadline?: number, mode: NativeMode = appId ? 'app' : 'screen',
+    url?: string, intentOrRun?: AndroidUrlIntent | Adb, run?: Adb) {
     if (mode === 'app' && !appId) throw new PageActionPreconditionError('Supply an Android application package for App mode.');
     if (appId && !packageName.test(appId)) throw new PageActionPreconditionError('Supply an Android package name such as com.example.app.');
     if (appId && mode === 'screen' && attachOnly)
       throw new PageActionPreconditionError('Omit appId when attaching to the current Android screen.');
-    const adb: Adb = run ?? (async (args, abort) => (await exec(executable('android'), ['-s', phone.id, ...args], {
+    const intent = typeof intentOrRun === 'function' ? undefined : intentOrRun;
+    const runner = typeof intentOrRun === 'function' ? intentOrRun : run;
+    const urlIntent = readAndroidUrlIntent(intent);
+    if (urlIntent && url === undefined)
+      throw new PageActionPreconditionError('activity and categories require url when launching an Android App.');
+    const adb: Adb = runner ?? (async (args, abort) => (await exec(executable('android'), ['-s', phone.id, ...args], {
       signal: abort, maxBuffer: 48 * 1024 * 1024, windowsHide: true, encoding: 'buffer',
     })).stdout);
     const target = new AndroidNative(phone, mode === 'app' ? appId : undefined, adb);
     const limited = target.limit(deadline, signal);
-    if (appId && !attachOnly) await target.launch(appId, limited, mode === 'app', url);
+    if (appId && !attachOnly) await target.launch(appId, limited, mode === 'app', url, urlIntent);
     await target.assertForeground(limited);
     return target;
   }
@@ -206,22 +261,23 @@ export class AndroidNative {
     const output = await this.shell(`pidof ${appId} || true`, signal);
     return /^\d+$/.test(output.trim()) ? output.trim() : undefined;
   }
-  private async launch(appId: string, signal: AbortSignal, own: boolean, url?: string) {
+  private async launch(appId: string, signal: AbortSignal, own: boolean, url?: string, intent?: AndroidUrlIntent) {
     if (url === undefined && own && await this.foreground(signal) === appId) return;
     const previous = await this.getPid(appId, signal);
-    let intent: string;
+    let command: string;
     if (url !== undefined) {
-      intent = `-a android.intent.action.VIEW -d ${quote(url)} -p ${appId}`;
+      command = androidUrlIntent(appId, url, intent);
     } else {
+      if (intent) throw new PageActionPreconditionError('activity and categories require url when launching an Android App.');
       const resolved = await this.shell(`cmd package resolve-activity --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${appId}`, signal);
       const component = resolved.split(/\r?\n/).map(line => line.trim()).find(line =>
         line.startsWith(`${appId}/`) && /^[\w.]+\/[\w.$]+$/.test(line));
       if (!component) throw new PageActionPreconditionError('No launchable main activity was found for this Android package.');
-      intent = `-n ${quote(component)}`;
+      command = `-n ${quote(component)}`;
     }
     let result: string;
     try {
-      result = await this.shell(`am start -W --user current ${intent}`, signal);
+      result = await this.shell(`am start -W --user current ${command}`, signal);
     } catch (error) {
       const rejected = url !== undefined ? rejectedUrlLaunch(commandOutput(error)) : undefined;
       throw rejected ?? error;
@@ -233,16 +289,22 @@ export class AndroidNative {
     if (own && !previous && /^LaunchState:\s*COLD\s*$/mi.test(result)) this.ownerPid = await this.getPid(appId, signal);
   }
 
-  async launchOnScreen(appId: string, deadline?: number, signal?: AbortSignal, url?: string) {
+  async launchOnScreen(appId: string, deadline?: number, signal?: AbortSignal, url?: string, intent?: AndroidUrlIntent) {
     if (!packageName.test(appId)) throw new PageActionPreconditionError('Supply an Android package name.');
+    const urlIntent = readAndroidUrlIntent(intent);
+    if (urlIntent && url === undefined)
+      throw new PageActionPreconditionError('activity and categories require url when launching an Android App.');
     this.invalidate();
-    await this.launch(appId, this.limit(deadline, signal), false, url);
+    await this.launch(appId, this.limit(deadline, signal), false, url, urlIntent);
   }
-  async bringToForeground(attachOnly: boolean, deadline?: number, shutdown?: AbortSignal, url?: string) {
+  async bringToForeground(attachOnly: boolean, deadline?: number, shutdown?: AbortSignal, url?: string, intent?: AndroidUrlIntent) {
     if (!this.appId) throw new Error('This target does not represent an Android App.');
+    const urlIntent = readAndroidUrlIntent(intent);
+    if (urlIntent && url === undefined)
+      throw new PageActionPreconditionError('activity and categories require url when launching an Android App.');
     const signal = this.limit(deadline, shutdown);
     this.invalidate();
-    if (!attachOnly) await this.launch(this.appId, signal, false, url);
+    if (!attachOnly) await this.launch(this.appId, signal, false, url, urlIntent);
     await this.assertForeground(signal);
   }
   async close(deadline?: number) {

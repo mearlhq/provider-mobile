@@ -134,12 +134,45 @@ describe('mobile Provider runtime', () => {
     await expect(runtime.attach(options)).rejects.toThrow('Use url with browser_manage launch');
     await expect(runtime.launch({ platform, url })).rejects.toThrow('nativeApp: true');
     await expect(runtime.launch({ ...options, url: 'relative/path' })).rejects.toThrow('absolute URL');
+    if (platform === 'ios') {
+      expect(form.inputSchema.properties).not.toHaveProperty('activity');
+      expect(form.inputSchema.properties).not.toHaveProperty('categories');
+      await expect(runtime.launch({ ...options, activity: 'com.example.BrowserActivity' })).rejects.toThrow('Android URL launches');
+      await expect(runtime.launch({ ...options, categories: ['BROWSABLE'] })).rejects.toThrow('Android URL launches');
+    } else {
+      expect(form.inputSchema.properties).toHaveProperty('activity');
+      expect(form.inputSchema.properties).toHaveProperty('categories');
+    }
     expect(open).not.toHaveBeenCalled();
 
     const browser = await runtime.launch(options);
-    expect(open).toHaveBeenCalledExactlyOnceWith(usb, appId, false, expect.any(AbortSignal), undefined, 'screen', url);
+    if (platform === 'android') {
+      expect(open).toHaveBeenCalledExactlyOnceWith(usb, appId, false, expect.any(AbortSignal), undefined, 'screen', url, undefined);
+    } else {
+      expect(open).toHaveBeenCalledExactlyOnceWith(usb, appId, false, expect.any(AbortSignal), undefined, 'screen', url);
+    }
     await expect(runtime.launch({ ...options, url: secondUrl })).resolves.toEqual(browser);
-    expect(launchOnScreen).toHaveBeenCalledExactlyOnceWith(appId, undefined, expect.any(AbortSignal), secondUrl);
+    if (platform === 'android') {
+      expect(launchOnScreen).toHaveBeenCalledExactlyOnceWith(appId, undefined, expect.any(AbortSignal), secondUrl, undefined);
+    } else {
+      expect(launchOnScreen).toHaveBeenCalledExactlyOnceWith(appId, undefined, expect.any(AbortSignal), secondUrl);
+    }
+  });
+
+  it('forwards Android activity and categories with a launch URL', async () => {
+    const { runtime, openAndroidNative } = fixture([usb]);
+    const native = { title: 'Test screen', owned: false, actions: [], launchOnScreen: vi.fn(async () => {}) };
+    openAndroidNative.mockResolvedValue(native as unknown as AndroidNative);
+    const appId = 'org.mearl.fixture';
+    const url = 'https://example.test/item';
+    await runtime.launch({
+      platform: 'android', nativeApp: true, appId, nativeMode: 'screen', url,
+      activity: 'com.example.BrowserActivity', categories: ['BROWSABLE'],
+    });
+    expect(openAndroidNative).toHaveBeenCalledExactlyOnceWith(
+      usb, appId, false, expect.any(AbortSignal), undefined, 'screen', url,
+      { activity: 'com.example.BrowserActivity', categories: ['BROWSABLE'] },
+    );
   });
 
   it('keeps an attached iOS screen running on detach', async () => {

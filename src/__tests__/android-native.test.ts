@@ -91,6 +91,53 @@ it('delivers a quoted deep link to the requested package even when the App is al
   ]);
 });
 
+it('accepts a caller-supplied activity and categories for URL launches', async () => {
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (command?.startsWith('pidof')) return Buffer.from('');
+    if (command?.startsWith('am start')) return Buffer.from('Status: ok\nLaunchState: COLD\n');
+    if (command === 'dumpsys window displays')
+      return Buffer.from(`  mCurrentFocus=Window{cafebab0 u0 ${appId}/.MainActivity}\n`);
+    return Buffer.alloc(0);
+  });
+  await AndroidNative.open(
+    phone, appId, false, new AbortController().signal, undefined, undefined,
+    'https://example.test/path',
+    { activity: 'com.example.BrowserActivity', categories: ['BROWSABLE'] },
+    run,
+  );
+  expect(run.mock.calls.map(([args]) => args[1])).toContain(
+    `am start -W --user current -a android.intent.action.VIEW -d 'https://example.test/path' -c 'android.intent.category.BROWSABLE' -n '${appId}/com.example.BrowserActivity'`,
+  );
+});
+
+it('keeps package scoping when only categories are supplied', async () => {
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (command?.startsWith('pidof')) return Buffer.from('');
+    if (command?.startsWith('am start')) return Buffer.from('Status: ok\n');
+    if (command === 'dumpsys window displays')
+      return Buffer.from(`  mCurrentFocus=Window{cafebab0 u0 ${appId}/.MainActivity}\n`);
+    return Buffer.alloc(0);
+  });
+  await AndroidNative.open(
+    phone, appId, false, new AbortController().signal, undefined, undefined,
+    'https://example.test/item',
+    { categories: ['BROWSABLE'] },
+    run,
+  );
+  expect(run.mock.calls.map(([args]) => args[1])).toContain(
+    `am start -W --user current -a android.intent.action.VIEW -d 'https://example.test/item' -c 'android.intent.category.BROWSABLE' -p ${appId}`,
+  );
+});
+
+it('rejects activity or categories without a URL', async () => {
+  await expect(AndroidNative.open(
+    phone, appId, false, new AbortController().signal, undefined, undefined,
+    undefined, { activity: 'com.example.BrowserActivity' }, vi.fn(async () => Buffer.alloc(0)),
+  )).rejects.toThrow('require url');
+});
+
 it('reports when no exported activity accepts a launch URL', async () => {
   const url = 'secret://one-time-token';
   const run = vi.fn(async ([mode, command]: string[]) => {

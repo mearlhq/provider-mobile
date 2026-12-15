@@ -1,6 +1,6 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Control mobile browsers, App WebViews, and native Android and iOS interfaces with Mearl",
   "type": "module",
   "license": "Apache-2.0",
@@ -112,6 +112,37 @@
                 }
               },
               "minLength": 1
+            },
+            "activity": {
+              "type": "string",
+              "title": "Activity",
+              "description": "可选。仅 Android 带 url 启动时使用，包内 Activity 类名或 package/class。",
+              "locales": {
+                "en": {
+                  "title": "Activity",
+                  "description": "Optional. Android URL launches only: activity class or package/class."
+                }
+              },
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "categories": {
+              "type": "array",
+              "title": "Intent categories",
+              "description": "可选。仅 Android 带 url 启动时使用，如 BROWSABLE。",
+              "locales": {
+                "en": {
+                  "title": "Intent categories",
+                  "description": "Optional. Android URL launches only, for example BROWSABLE."
+                }
+              },
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "minItems": 1,
+              "maxItems": 8
             },
             "nativeMode": {
               "type": "string",

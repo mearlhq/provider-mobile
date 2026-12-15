@@ -62,10 +62,11 @@ mearl page_snapshot --browser '<browserId>' --payload '{"tabId":1}'
 
 ## 通过链接启动原生 App 与切换目标
 
-- **带链接启动**：`browser_manage launch` 同时传 `nativeApp: true`、`appId`（Android 包名 / iOS Bundle ID）与 `url`（真机 iOS 经 CoreDevice，模拟器经 `simctl openurl`）。Android 原样发送 `ACTION_VIEW`，链接必须由该包已导出的 Activity 接收；没有可接收的导出 Activity 时返回 precondition，不会改写链接：
+- **带链接启动**：`browser_manage launch` 同时传 `nativeApp: true`、`appId`（Android 包名 / iOS Bundle ID）与 `url`（真机 iOS 经 CoreDevice，模拟器经 `simctl openurl`）。Android 原样发送 `ACTION_VIEW`，链接必须由该包已导出的 Activity 接收；没有可接收的导出 Activity 时返回 precondition，不会改写链接。需要点名组件或 category 时，可额外传通用的 `activity`（包内类名或 `package/class`）和 `categories`（如 `BROWSABLE`），不内置具体 App 规则：
 
 ```sh
 mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true,"appId":"com.example.app","url":"exampleapp://detail/123"}}'
+mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","provider":"mobile","providerOptions":{"platform":"android","nativeApp":true,"appId":"com.example.app","url":"https://example.com/","activity":"com.example.app.BrowserActivity","categories":["BROWSABLE"]}}'
 ```
 
 - **原生与网页切换**：同设备的原生目标与 Safari/Chrome/WebView 保持各自独立的 `browserId`。切回原生目标可再次 `launch` 打开对应 App；切回网页后重新运行 `tab_list` 和 `page_snapshot` 获取最新引用。锁屏或连接变化后请先解锁/重连再重新接入。
