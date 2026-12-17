@@ -4,7 +4,7 @@
 
 Control native Android and iOS apps, and debug Android Chrome, iOS Safari, and inspectable App WebViews with Mearl. Web pages keep the phone's existing signed-in state, and `detach` leaves the app, browser, and tabs open.
 
-> **Hardware verification**: USB attachment, page interactions, debug tabs, cookies, mocks, iframe/shadow DOM snapshots, and file uploads in Safari have been verified on a physical iPhone; native Android UI, Android Chromium debugging, and Android App WebViews have been verified on Android 12 over TCP ADB. Android Chrome downloads, physical USB Android devices, and iOS Wi-Fi still need physical-device verification.
+> **Hardware verification**: USB and Wi-Fi attachment, Web Inspector, native iOS 27.3 UI (screenshots, accessibility snapshots, touch authorization), page interactions, debug tabs, cookies, mocks, iframe/shadow DOM snapshots, and file uploads in Safari have been verified on a physical iPhone; native Android UI has been verified on Android 16 over USB and direct Node.js Wi-Fi ADB (without external `adb`) as well as Android 12 over TCP ADB, and Android Chromium debugging and Android App WebViews have been verified on Android 12 over TCP ADB. Android Chrome downloads still need physical-device verification.
 
 ## Installation and setup
 
@@ -16,8 +16,8 @@ npx @mearl/setup provider install @mearl/provider-mobile
 
 Prepare platform tools:
 
-- **Android**: Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (override path with `MEARL_ANDROID_ADB`). Accept USB debugging prompts over USB; for Android 11+ wireless debugging, run `adb pair <address:pairing-port>` and, if needed, `adb connect <address:connection-port>`.
-- **Physical iOS**: Connect over USB, trust the computer, keep unlocked, and enable Settings → Apps → Safari → Advanced → Web Inspector (macOS uses system usbmuxd; Linux needs a running usbmuxd; Wi-Fi requires [enabling network connections](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/#web-inspector) over USB first). Native control requires iOS 27+ and Developer Mode.
+- **Android**: USB connections require [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (override path with `MEARL_ANDROID_ADB`) and USB debugging enabled. For wireless debugging, either pass `<ip:port>` (e.g. `192.168.1.20:5555`) directly as `deviceId` or set `MEARL_ANDROID_WIFI_DEVICES` to use the built-in Node.js ADB-over-TCP client (**no external `adb` required**, avoiding macOS `adb` Local Network blocks), or pair/connect via `adb pair` / `adb connect`.
+- **Physical iOS**: Connect over USB, trust the computer, keep unlocked, and enable Settings → Apps → Safari → Advanced → Web Inspector (macOS uses system usbmuxd; Linux needs a running usbmuxd). On the first USB attach, Mearl automatically enables `EnableWifiConnections` so subsequent web and iOS 27+ native sessions can run over Wi-Fi; if your network blocks mDNS broadcasts, pass the iPhone IP directly as `deviceId` or set `MEARL_IOS_WIFI_DEVICES`. Native control requires iOS 27+ and Developer Mode.
 - **iOS Simulator (macOS)**: Complete Xcode first-run setup and install an iOS Simulator runtime (listed as `Simulator`). `launch` can boot a shut-down simulator (allow `--timeout 120` in CLI); native snapshots and trusted input use Xcode XCTest (requires iOS 17+ simulator; the Runner builds on first use and caches in `~/Library/Caches/mearl/ios-simulator`, allow `--timeout 90`). Native and web connections to one simulator share the test process until the last connection detaches.
 
 ## Usage
@@ -49,9 +49,9 @@ Omit `deviceId` when one device is ready; pass `discovery.openOperation` as `ope
 | Target | Transport | Key capabilities |
 | --- | --- | --- |
 | Android Chrome / WebView | USB / wireless ADB + CDP | Tabs, snapshots & interactions, screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
-| iOS Safari / WebView | USB / Wi-Fi / Simulator Web Inspector | Snapshots & interactions (plus trusted Mac USB touch/keyboard), screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
+| iOS Safari / WebView | USB / Wi-Fi / Simulator Web Inspector | Snapshots & interactions (plus trusted Mac USB / Wi-Fi touch/keyboard), screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
 | Native Android UI | USB / wireless ADB (no helper APK) | Accessibility `@eN` & coordinate input, scrolling, typing, keys, waits, screenshots, launch with URL |
-| Native iOS UI | Mac USB (iOS 27+) / Simulator XCTest | Accessibility `@eN` & coordinate input, scrolling, typing, keys, waits, screenshots, launch with URL |
+| Native iOS UI | Mac USB / Wi-Fi (iOS 27+) / Simulator XCTest | Accessibility `@eN` & coordinate input, scrolling, typing, keys, waits, screenshots, launch with URL |
 
 See [platform capabilities and limits](https://github.com/mearlhq/provider-mobile/blob/main/docs/platforms.en.md) for per-platform edge cases, download environment variables (`MEARL_IOS_SAFARI_DOWNLOAD_DIRECTORY` / `MEARL_IOS_SAFARI_DOWNLOAD_PICKER`), native examples, and switching between native and web targets.
 

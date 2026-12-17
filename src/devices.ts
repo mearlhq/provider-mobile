@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { listMuxDevices } from './ios/usb.js';
+import { listConfiguredAndroidWifiDevices } from './android-tcp.js';
+import { listConfiguredWifiDevices, listMuxDevices } from './ios/usb.js';
 import { discoverSimulators } from './ios/simulator.js';
 
 export type Platform = 'android' | 'ios';
@@ -11,6 +12,7 @@ export interface Phone {
   connection: 'usb' | 'wifi' | 'unknown' | 'simulator';
   status: 'ready' | 'unauthorized' | 'offline';
   booted?: boolean;
+  host?: string;
 }
 
 export interface Message {
@@ -32,12 +34,12 @@ export const runCommand: RunCommand = async (file, args, env) =>
 
 export const phoneHelp: Record<Platform, Message> = {
   android: {
-    en: 'Connect an Android device. Allow USB debugging on the phone or pair over Wi-Fi with adb pair.',
-    zh: '请连接 Android 手机，在手机上允许 USB 调试，或通过 adb pair 完成无线配对。',
+    en: 'Connect an Android device over USB, pair over Wi-Fi with adb pair, or pass its IP:port (for example 192.168.1.20:5555) via deviceId or MEARL_ANDROID_WIFI_DEVICES.',
+    zh: '请通过 USB 连接 Android 手机，或通过 adb pair 无线配对，或通过 deviceId / MEARL_ANDROID_WIFI_DEVICES 直接传入手机 IP:端口（如 192.168.1.20:5555）。',
   },
   ios: {
-    en: 'Boot a simulator in Xcode, or connect an iPhone and tap Trust. For Wi-Fi, enable network connections while the phone is connected.',
-    zh: '请在 Xcode 中启动模拟器，或连接 iPhone 并点按「信任」。使用 Wi-Fi 前，请在有线连接时开启网络连接。',
+    en: 'Boot a simulator in Xcode, or connect an iPhone over USB or Wi-Fi and tap Trust. If mDNS is blocked on your network, pass the iPhone IP via deviceId or MEARL_IOS_WIFI_DEVICES.',
+    zh: '请在 Xcode 中启动模拟器，或通过 USB / Wi-Fi 连接已信任的 iPhone。若局域网屏蔽了 mDNS 广播，可通过 deviceId 或 MEARL_IOS_WIFI_DEVICES 传入 iPhone IP。',
   },
 };
 
@@ -83,16 +85,41 @@ export async function discoverPhones(
   run: RunCommand = runCommand,
 ): Promise<Discovery> {
   try {
-    if (platform === 'android')
-      return { platform, devices: parseAdbDevices(await run(executable('android'), ['devices', '-l'])) };
+    if (platform === 'android') {
+      const [adbResult, wifiResult] = await Promise.allSettled([
+        run(executable('android'), ['devices', '-l']).then(parseAdbDevices),
+        listConfiguredAndroidWifiDevices(),
+      ]);
+      const wifiConfigured: Phone[] = wifiResult.status === 'fulfilled'
+        ? wifiResult.value.map(({ id, name, host }) => ({ id, name, connection: 'wifi', status: 'ready', host }))
+        : [];
+      if (adbResult.status === 'rejected' && !wifiConfigured.length) throw adbResult.reason;
+      const devices = new Map<string, Phone>();
+      for (const device of adbResult.status === 'fulfilled' ? adbResult.value : []) {
+        devices.set(device.id, device);
+      }
+      for (const device of wifiConfigured) {
+        if (!devices.has(device.id)) devices.set(device.id, device);
+      }
+      return { platform, devices: [...devices.values()] };
+    }
 
     const devices = new Map<string, Phone>();
-    const [simulators, mux] = await Promise.allSettled([discoverSimulators(), listMuxDevices()]);
+    const [simulators, mux, configured] = await Promise.allSettled([
+      discoverSimulators(),
+      listMuxDevices(),
+      listConfiguredWifiDevices(),
+    ]);
     const local = simulators.status === 'fulfilled' ? simulators.value : [];
-    if (mux.status === 'rejected' && !local.length) throw mux.reason;
-    for (const { id, connection } of mux.status === 'fulfilled' ? mux.value : []) {
+    const wifiConfigured = configured.status === 'fulfilled' ? configured.value : [];
+    if (mux.status === 'rejected' && !local.length && !wifiConfigured.length) throw mux.reason;
+    for (const { id, connection, name, host } of mux.status === 'fulfilled' ? mux.value : []) {
       if (!devices.has(id) || connection === 'usb')
-        devices.set(id, { id, connection, name: 'iPhone / iPad', status: 'ready' });
+        devices.set(id, { id, connection, name: name ?? 'iPhone / iPad', status: 'ready', ...(host ? { host } : {}) });
+    }
+    for (const { id, connection, name, host } of wifiConfigured) {
+      if (!devices.has(id))
+        devices.set(id, { id, connection, name: name ?? 'iPhone / iPad', status: 'ready', ...(host ? { host } : {}) });
     }
     return { platform, devices: [...devices.values(), ...local] };
   } catch (error) {

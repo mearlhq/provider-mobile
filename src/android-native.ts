@@ -7,6 +7,7 @@ import {
   type SnapshotNodeBase,
 } from '@mearl/browser-core';
 import type { ProviderAction, ProviderActionContext } from '@mearl/provider';
+import { runAndroidTcpCommand } from './android-tcp.js';
 import { executable, type Phone } from './devices.js';
 import { nativeNumber, nativePng, waitForNative } from './native-actions.js';
 import { parseImageDimensions, type CapturedScreenImage, type ScreenActionRequest } from './screen-server.js';
@@ -214,9 +215,11 @@ export class AndroidNative {
     const urlIntent = readAndroidUrlIntent(intent);
     if (urlIntent && url === undefined)
       throw new PageActionPreconditionError('activity and categories require url when launching an Android App.');
-    const adb: Adb = runner ?? (async (args, abort) => (await exec(executable('android'), ['-s', phone.id, ...args], {
-      signal: abort, maxBuffer: 48 * 1024 * 1024, windowsHide: true, encoding: 'buffer',
-    })).stdout);
+    const adb: Adb = runner ?? (phone.host
+      ? (args, abort) => runAndroidTcpCommand(phone.host!, args, abort)
+      : (async (args, abort) => (await exec(executable('android'), ['-s', phone.id, ...args], {
+        signal: abort, maxBuffer: 48 * 1024 * 1024, windowsHide: true, encoding: 'buffer',
+      })).stdout));
     const target = new AndroidNative(phone, mode === 'app' ? appId : undefined, adb);
     const limited = target.limit(deadline, signal);
     if (appId && !attachOnly) await target.launch(appId, limited, mode === 'app', url, urlIntent);

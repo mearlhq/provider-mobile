@@ -6,7 +6,11 @@ import { IosNative } from '../ios-native.js';
 
 vi.mock('../ios/usb.js', async importOriginal => ({
   ...await importOriginal<typeof import('../ios/usb.js')>(),
-  listUsbDevices: async () => [{ id: '0000-1234', number: 1 }],
+  listUsbDevices: async () => [{ id: '0000-1234', number: 1, connection: 'usb' as const }],
+  resolveIosDevice: async (phone: { id: string; connection?: string; host?: string }) =>
+    phone.id === '0000-1234'
+      ? { id: phone.id, number: phone.host ? undefined : 1, host: phone.host, connection: phone.connection === 'wifi' ? 'wifi' as const : 'usb' as const }
+      : undefined,
 }));
 
 const phone = { id: '0000-1234', name: 'iPhone', connection: 'usb', status: 'ready' } as const;
@@ -60,6 +64,18 @@ it('reveals the Developer Mode switch before asking for a manual enable', async 
   } as unknown as Lockdown);
   await expect(IosNative.open(phone, undefined, true, signal())).rejects.toThrow('switch was revealed');
   expect(revealDeveloperMode).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('allows Wi-Fi iPhone connections into native device open flow', async () => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+  const close = vi.fn();
+  vi.spyOn(Lockdown, 'open').mockResolvedValue({
+    value: async () => '26.4',
+    close,
+  } as unknown as Lockdown);
+  const wifiPhone = { id: '0000-1234', name: 'iPhone', connection: 'wifi', status: 'ready', host: '192.0.2.20' } as const;
+  await expect(IosNative.open(wifiPhone, undefined, true, signal())).rejects.toThrow('iOS 27 or later');
   expect(close).toHaveBeenCalledOnce();
 });
 

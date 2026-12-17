@@ -1,13 +1,17 @@
-import { createConnection, type Socket } from 'node:net';
+import { execFile } from 'node:child_process';
+import { createConnection, isIP, type Socket } from 'node:net';
 import { connect as connectTls } from 'node:tls';
 import { once } from 'node:events';
 import { X509Certificate } from 'node:crypto';
+import { promisify } from 'node:util';
 import { PageActionPreconditionError } from '@mearl/browser-core';
-import { parsePlist, record, xmlPlist, type PlistRecord } from './plist.js';
+import { parsePlist, record, xmlPlist, type Plist, type PlistRecord } from './plist.js';
 
+const execFileAsync = promisify(execFile);
 const usbmuxPath = '/var/run/usbmuxd';
 const maxMessage = 16 * 1024 * 1024;
 const lockdownPort = 62078;
+const wifiDevicesEnv = 'MEARL_IOS_WIFI_DEVICES';
 
 export interface ByteStream {
   read(size: number, signal?: AbortSignal): Promise<Buffer>;
@@ -167,9 +171,28 @@ async function muxRequest(stream: ByteStream, message: PlistRecord, signal: Abor
   return record(parsePlist(await stream.read(length, signal)));
 }
 
-export interface UsbDevice { id: string; number: number }
+export interface UsbDevice { id: string; number?: number; host?: string; connection?: 'usb' | 'wifi' }
 
-export interface MuxDevice extends UsbDevice { connection: 'usb' | 'wifi' }
+export interface MuxDevice { id: string; number?: number; host?: string; connection: 'usb' | 'wifi'; name?: string }
+
+function normalizeHost(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  const host = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+  return isIP(host) !== 0 ? host : undefined;
+}
+
+export function parseWifiDeviceSpec(spec: string): { id?: string; host: string } | undefined {
+  const trimmed = spec.trim();
+  if (!trimmed) return undefined;
+  const at = trimmed.lastIndexOf('@');
+  if (at > 0) {
+    const id = trimmed.slice(0, at).trim();
+    const host = normalizeHost(trimmed.slice(at + 1));
+    return id && host ? { id, host } : undefined;
+  }
+  const host = normalizeHost(trimmed);
+  return host ? { host } : undefined;
+}
 
 export async function listMuxDevices(signal: AbortSignal = AbortSignal.timeout(4000)): Promise<MuxDevice[]> {
   const socket = await muxSocket(signal);
@@ -188,21 +211,141 @@ export async function listMuxDevices(signal: AbortSignal = AbortSignal.timeout(4
 }
 
 export async function listUsbDevices(signal?: AbortSignal): Promise<UsbDevice[]> {
-  return (await listMuxDevices(signal)).flatMap(({ id, number, connection }) => connection === 'usb' ? [{ id, number }] : []);
+  return (await listMuxDevices(signal)).flatMap(({ id, number, connection }) => connection === 'usb' ? [{ id, number, connection }] : []);
+}
+
+async function tcpConnect(host: string, port: number, signal: AbortSignal): Promise<SocketStream> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('The iPhone returned an invalid service port.');
+  if (isIP(host) === 0) throw new Error('Invalid iOS Wi-Fi IP address.');
+  signal.throwIfAborted();
+  const socket = createConnection({ host, port });
+  const stream = new SocketStream(socket);
+  try {
+    await once(socket, 'connect', { signal });
+    return stream;
+  } catch (error) {
+    stream.close();
+    throw error;
+  }
 }
 
 async function muxConnect(device: UsbDevice, port: number, signal: AbortSignal) {
+  if (device.host) return tcpConnect(device.host, port, signal);
+  if (typeof device.number !== 'number') throw new Error('The iPhone connection endpoint is incomplete.');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('The iPhone returned an invalid service port.');
   const socket = await muxSocket(signal);
   try {
     const output = await muxRequest(socket, { MessageType: 'Connect', DeviceID: device.number,
       PortNumber: ((port & 255) << 8) | (port >> 8) }, signal);
-    if (output.Number !== 0) throw new Error(`Unable to open iOS USB service (usbmux result ${output.Number}).`);
+    if (output.Number !== 0) throw new Error(`Unable to open iOS service (usbmux result ${output.Number}).`);
     return socket;
   } catch (error) {
     socket.close();
     throw error;
   }
+}
+
+async function knownPhysicalDevices(signal: AbortSignal): Promise<Array<{ id: string; name?: string }>> {
+  if (process.platform !== 'darwin') return [];
+  try {
+    const { stdout } = await execFileAsync('xcrun', ['devicectl', 'list', 'devices'], { signal, timeout: 4000, maxBuffer: 512 * 1024 });
+    const found: Array<{ id: string; name?: string }> = [];
+    for (const line of stdout.split(/\r?\n/)) {
+      if (!/\bphysical\s*$/.test(line)) continue;
+      const match = /^(.+?)\s{2,}.*?([0-9A-Fa-f-]{20,})\s+\(UDID\)/.exec(line);
+      if (match) found.push({ name: match[1].trim(), id: match[2].trim() });
+    }
+    return found;
+  } catch {
+    return [];
+  }
+}
+
+export async function probeWifiIosDevice(spec: string, signal: AbortSignal = AbortSignal.timeout(4000)): Promise<MuxDevice | undefined> {
+  const parsed = parseWifiDeviceSpec(spec);
+  if (!parsed) return undefined;
+  let stream: SocketStream | undefined;
+  try {
+    stream = await tcpConnect(parsed.host, lockdownPort, signal);
+    const nameResp = await propertyRequest(stream, { Label: 'Mearl', Request: 'GetValue', Key: 'DeviceName' }, signal).catch(() => undefined);
+    const name = typeof nameResp?.Value === 'string' && nameResp.Value.trim() ? nameResp.Value.trim() : undefined;
+    let id = parsed.id;
+    if (!id) {
+      const udidResp = await propertyRequest(stream, { Label: 'Mearl', Request: 'GetValue', Key: 'UniqueDeviceID' }, signal).catch(() => undefined);
+      if (typeof udidResp?.Value === 'string' && udidResp.Value.trim()) id = udidResp.Value.trim();
+    }
+    stream.close();
+    stream = undefined;
+    if (!id) {
+      const known = await knownPhysicalDevices(signal);
+      const byName = name ? known.find(entry => entry.name === name) : undefined;
+      if (byName) {
+        id = byName.id;
+      } else if (known.length === 1) {
+        id = known[0].id;
+      } else {
+        for (const candidate of known) {
+          try {
+            const pair = await pairingRecord({ id: candidate.id }, signal);
+            const test = await tcpConnect(parsed.host, lockdownPort, signal);
+            try {
+              const start = await propertyRequest(test, { Label: 'Mearl', Request: 'StartSession',
+                HostID: pair.HostID, SystemBUID: pair.SystemBUID }, signal);
+              if (!start.Error && start.SessionID) { id = candidate.id; break; }
+            } finally { test.close(); }
+          } catch { /* try next paired device */ }
+        }
+      }
+    }
+    if (!id) return undefined;
+    return { id, host: parsed.host, connection: 'wifi', ...(name ? { name } : {}) };
+  } catch {
+    return undefined;
+  } finally {
+    stream?.close();
+  }
+}
+
+export async function listConfiguredWifiDevices(signal: AbortSignal = AbortSignal.timeout(4000)): Promise<MuxDevice[]> {
+  const raw = process.env[wifiDevicesEnv]?.trim();
+  if (!raw) return [];
+  const specs = raw.split(',').map(item => item.trim()).filter(Boolean);
+  if (!specs.length) return [];
+  const results = await Promise.all(specs.map(spec => probeWifiIosDevice(spec, signal)));
+  return results.filter((device): device is MuxDevice => Boolean(device));
+}
+
+export async function listIosDevices(signal: AbortSignal = AbortSignal.timeout(4000)): Promise<MuxDevice[]> {
+  const [muxResult, wifiResult] = await Promise.allSettled([
+    listMuxDevices(signal),
+    listConfiguredWifiDevices(signal),
+  ]);
+  const configured = wifiResult.status === 'fulfilled' ? wifiResult.value : [];
+  if (muxResult.status === 'rejected' && !configured.length) throw muxResult.reason;
+  const devices = new Map<string, MuxDevice>();
+  for (const device of muxResult.status === 'fulfilled' ? muxResult.value : []) {
+    const existing = devices.get(device.id);
+    if (!existing || device.connection === 'usb') devices.set(device.id, device);
+  }
+  for (const device of configured) {
+    if (!devices.has(device.id)) devices.set(device.id, device);
+  }
+  return [...devices.values()];
+}
+
+export async function resolveIosDevice(
+  phone: { id: string; connection?: string; host?: string },
+  signal: AbortSignal = AbortSignal.timeout(4000),
+): Promise<MuxDevice | undefined> {
+  if (phone.host) return { id: phone.id, host: phone.host, connection: 'wifi' };
+  const parsed = parseWifiDeviceSpec(phone.id);
+  if (parsed) return probeWifiIosDevice(phone.id, signal);
+  const mux = await listMuxDevices(signal).catch(() => []);
+  const matched = mux.find(device => device.id === phone.id && (!phone.connection || device.connection === phone.connection))
+    ?? mux.find(device => device.id === phone.id);
+  if (matched) return matched;
+  const configured = await listConfiguredWifiDevices(signal);
+  return configured.find(device => device.id === phone.id);
 }
 
 async function pairingRecord(device: UsbDevice, signal: AbortSignal) {
@@ -223,29 +366,87 @@ async function propertyRequest(socket: ByteStream, request: PlistRecord, signal:
   return record(parsePlist(await socket.read((await socket.read(4, signal)).readUInt32BE(), signal)));
 }
 
+export interface WifiHeartbeat {
+  close(): void;
+}
+
+function startHeartbeatLoop(stream: ByteStream): WifiHeartbeat {
+  const controller = new AbortController();
+  void (async () => {
+    try {
+      while (!controller.signal.aborted) {
+        const length = (await stream.read(4, controller.signal)).readUInt32BE();
+        if (!length || length > maxMessage) break;
+        const message = record(parsePlist(await stream.read(length, controller.signal)));
+        if (message.Command === 'Marco') {
+          const reply = xmlPlist({ Command: 'Polo' });
+          const header = Buffer.alloc(4);
+          header.writeUInt32BE(reply.length);
+          await stream.write(Buffer.concat([header, reply]));
+        }
+      }
+    } catch { /* closed */ }
+  })();
+  return {
+    close() {
+      controller.abort();
+      stream.close();
+    },
+  };
+}
+
 export class Lockdown {
+  private heartbeat?: WifiHeartbeat;
   private constructor(private readonly device: UsbDevice, private readonly pair: PlistRecord,
     private readonly stream: SocketStream) {}
 
   static async open(device: UsbDevice, signal: AbortSignal) {
     const pair = await pairingRecord(device, signal);
     const socket = await muxConnect(device, lockdownPort, signal);
+    let lockdown: Lockdown | undefined;
     try {
       const start = await propertyRequest(socket, { Label: 'Mearl', Request: 'StartSession',
         HostID: pair.HostID, SystemBUID: pair.SystemBUID }, signal);
       if (start.Error || !start.SessionID)
         throw new PageActionPreconditionError('Unlock the iPhone and verify that it trusts this Mac.');
-      return new Lockdown(device, pair, start.EnableSessionSSL ? await socket.secure(pair, signal) : socket);
+      lockdown = new Lockdown(device, pair, start.EnableSessionSSL ? await socket.secure(pair, signal) : socket);
+      if (device.connection === 'wifi' || device.host) {
+        // iOS requires an active heartbeat session to keep Wi-Fi lockdown services open.
+        const hbStream = await lockdown.service('com.apple.mobile.heartbeat', signal);
+        lockdown.heartbeat = startHeartbeatLoop(hbStream);
+      }
+      return lockdown;
     } catch (error) {
-      socket.close();
+      if (lockdown) lockdown.close();
+      else socket.close();
       throw error;
     }
+  }
+
+  detachHeartbeat(): WifiHeartbeat | undefined {
+    const current = this.heartbeat;
+    this.heartbeat = undefined;
+    return current;
   }
 
   async value(key: string, signal: AbortSignal, domain?: string) {
     const response = await propertyRequest(this.stream, { Label: 'Mearl', Request: 'GetValue', Key: key,
       ...(domain ? { Domain: domain } : {}) }, signal);
     return response.Value;
+  }
+
+  async setValue(key: string, value: Plist, signal: AbortSignal, domain?: string) {
+    const response = await propertyRequest(this.stream, { Label: 'Mearl', Request: 'SetValue', Key: key, Value: value,
+      ...(domain ? { Domain: domain } : {}) }, signal);
+    if (response.Error) throw new Error(`The iPhone rejected setting ${key} (${response.Error}).`);
+  }
+
+  async enableWifiConnections(signal: AbortSignal): Promise<boolean> {
+    const domain = 'com.apple.mobile.wireless_lockdown';
+    const current = await this.value('EnableWifiConnections', signal, domain);
+    if (current === true) return false;
+    await this.setValue('EnableWifiConnections', true, signal, domain);
+    return true;
   }
 
   async service(name: string, signal: AbortSignal): Promise<ByteStream> {
@@ -274,5 +475,9 @@ export class Lockdown {
     finally { stream.close(); }
   }
 
-  close() { this.stream.close(); }
+  close() {
+    this.heartbeat?.close();
+    this.heartbeat = undefined;
+    this.stream.close();
+  }
 }

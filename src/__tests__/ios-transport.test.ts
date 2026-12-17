@@ -3,6 +3,7 @@ import { pasteViaClipboard } from '../ios/clipboard.js';
 import { NativeAppService, NativeTouch } from '../ios/core-device.js';
 import { mountDeveloperImage } from '../ios/developer-image.js';
 import { binaryPlist, parsePlist, PlistUid } from '../ios/plist.js';
+import { DeviceTunnel } from '../ios/tunnel.js';
 import { StreamBuffer } from '../ios/usb.js';
 import { RemoteXpc, XpcFileTransfer, xpcRecord, type DeviceServices, type Xpc, type XpcRecord } from '../ios/xpc.js';
 
@@ -209,4 +210,90 @@ it('serializes concurrent screenshots and retries when CoreDevice reports captur
   expect(b).toEqual(secondPng);
   expect(request).toHaveBeenCalledTimes(3);
   expect(close).not.toHaveBeenCalled();
+});
+
+it('pipelines multiple TCP segments in flight and advances on cumulative ACKs', async () => {
+  const input = new StreamBuffer();
+  const local = 'fd00::2';
+  const remote = 'fd00::1';
+  const reply = Buffer.from(JSON.stringify({
+    clientParameters: { address: local, mtu: 1500 },
+    serverAddress: remote,
+    serverRSDPort: 49152,
+  }));
+  const replyHeader = Buffer.alloc(10);
+  replyHeader.write('CDTunnel', 0, 'ascii');
+  replyHeader.writeUInt16BE(reply.length, 8);
+  input.push(Buffer.concat([replyHeader, reply]));
+
+  const receivedChunks: Buffer[] = [];
+  let peerSeq = 1000;
+  let expectedClientSeq = 0;
+  let clientPort = 0;
+  let remotePort = 0;
+  let inFlightBeforeAck = 0;
+
+  function buildPeerPacket(flags: number, ackNum: number, window = 65535) {
+    const header = Buffer.alloc(40);
+    header[0] = 0x60;
+    header.writeUInt16BE(20, 4);
+    header[6] = 6;
+    header[7] = 64;
+    // src = fd00::1, dst = fd00::2
+    header.writeUInt16BE(0xfd00, 8);
+    header.writeUInt16BE(1, 22);
+    header.writeUInt16BE(0xfd00, 24);
+    header.writeUInt16BE(2, 38);
+    const tcp = Buffer.alloc(20);
+    tcp.writeUInt16BE(remotePort, 0);
+    tcp.writeUInt16BE(clientPort, 2);
+    tcp.writeUInt32BE(peerSeq >>> 0, 4);
+    tcp.writeUInt32BE(ackNum >>> 0, 8);
+    tcp[12] = 5 << 4;
+    tcp[13] = flags;
+    tcp.writeUInt16BE(window, 14);
+    return Buffer.concat([header, tcp]);
+  }
+
+  const write = vi.fn(async (bytes: Buffer) => {
+    if (bytes.subarray(0, 8).toString('ascii') === 'CDTunnel') return;
+    if (bytes.length < 60 || (bytes[0] >> 4) !== 6 || bytes[6] !== 6) return;
+    const tcp = bytes.subarray(40);
+    const dataOffset = (tcp[12] >> 4) * 4;
+    const flags = tcp[13];
+    const seq = tcp.readUInt32BE(4);
+    const payload = tcp.subarray(dataOffset);
+    clientPort = tcp.readUInt16BE(0);
+    remotePort = tcp.readUInt16BE(2);
+    if (flags & 2) {
+      expectedClientSeq = (seq + 1) >>> 0;
+      const synAck = buildPeerPacket(2 | 16, expectedClientSeq);
+      peerSeq = (peerSeq + 1) >>> 0;
+      queueMicrotask(() => input.push(synAck));
+      return;
+    }
+    if (payload.length && seq === expectedClientSeq) {
+      receivedChunks.push(Buffer.from(payload));
+      expectedClientSeq = (expectedClientSeq + payload.length) >>> 0;
+      inFlightBeforeAck++;
+      // Only send a cumulative ACK once PSH is set (end of burst/payload).
+      if (flags & 8) {
+        const ackNum = expectedClientSeq;
+        queueMicrotask(() => input.push(buildPeerPacket(16, ackNum)));
+      }
+    }
+  });
+
+  const signal = AbortSignal.timeout(5_000);
+  const tunnel = await DeviceTunnel.open({ read: input.read.bind(input), write, close: () => input.end() }, signal);
+  try {
+    const conn = await tunnel.connect(50000, signal);
+    const payload = Buffer.alloc(10_000, 0x42);
+    await conn.write(payload);
+    expect(Buffer.concat(receivedChunks)).toEqual(payload);
+    expect(inFlightBeforeAck).toBeGreaterThan(5);
+    conn.close();
+  } finally {
+    tunnel.close();
+  }
 });

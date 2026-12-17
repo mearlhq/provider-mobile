@@ -6,14 +6,14 @@ import { IosAccessibility } from './accessibility.js';
 import { NativeAppService, NativeTouch, pasteboardService, screenshotService, type NativeProcess } from './core-device.js';
 import { mountDeveloperImage } from './developer-image.js';
 import { DeviceTunnel } from './tunnel.js';
-import { Lockdown, listUsbDevices } from './usb.js';
+import { Lockdown, listIosDevices, resolveIosDevice } from './usb.js';
 import { pasteViaClipboard } from './clipboard.js';
 import { DeviceServices } from './xpc.js';
 import { discoverSimulators } from './simulator.js';
 
 export const nativePhoneHelp = {
-  en: 'Boot an iOS Simulator in Xcode, or connect an unlocked iPhone running iOS 27 or later by USB and tap Trust.',
-  zh: '请在 Xcode 中启动 iOS 模拟器，或通过 USB 连接运行 iOS 27 或更新版本的 iPhone，解锁后点按「信任」。',
+  en: 'Boot an iOS Simulator in Xcode, or connect an unlocked iPhone running iOS 27 or later over USB or Wi-Fi (after trusting this Mac). If mDNS is blocked, pass the iPhone IP via deviceId or MEARL_IOS_WIFI_DEVICES.',
+  zh: '请在 Xcode 中启动 iOS 模拟器，或通过 USB / Wi-Fi 连接已信任的 iOS 27+ 真机。若局域网屏蔽了 mDNS，可通过 deviceId 或 MEARL_IOS_WIFI_DEVICES 传入 iPhone IP。',
 };
 
 export async function discoverNativePhones(): Promise<Discovery> {
@@ -23,8 +23,8 @@ export async function discoverNativePhones(): Promise<Discovery> {
   } };
   const simulators = await discoverSimulators(17);
   try {
-    const devices: Phone[] = (await listUsbDevices()).map(({ id }) =>
-      ({ id, name: 'iPhone / iPad', connection: 'usb', status: 'ready' }));
+    const devices: Phone[] = (await listIosDevices()).map(({ id, connection, name, host }) =>
+      ({ id, name: name ?? 'iPhone / iPad', connection, status: 'ready', ...(host ? { host } : {}) }));
     return { platform: 'ios', devices: [...devices, ...simulators] };
   } catch {
     if (simulators.length) return { platform: 'ios', devices: simulators };
@@ -67,9 +67,9 @@ export class IosDevice {
   }
 
   static async open(phone: Phone, signal: AbortSignal) {
-    if (process.platform !== 'darwin' || phone.connection !== 'usb')
-      throw new PageActionPreconditionError('Native iPhone control requires a USB connection to a Mac.');
-    const device = (await listUsbDevices(signal)).find(device => device.id === phone.id);
+    if (process.platform !== 'darwin' || (phone.connection !== 'usb' && phone.connection !== 'wifi'))
+      throw new PageActionPreconditionError('Native iPhone control requires a USB or Wi-Fi connection to a Mac.');
+    const device = await resolveIosDevice(phone, signal);
     if (!device) throw new PageActionPreconditionError(nativePhoneHelp.en);
     const lockdown = await Lockdown.open(device, signal);
     let services: DeviceServices | undefined;
@@ -82,12 +82,18 @@ export class IosDevice {
         const revealed = await lockdown.revealDeveloperMode(signal).catch(() => false);
         throw new PageActionPreconditionError(`${revealed ? 'The Developer Mode switch was revealed. ' : ''}On the iPhone, open Settings → Privacy & Security → Developer Mode, enable it, and confirm after restarting.`);
       }
+      if (device.connection === 'usb') {
+        await lockdown.enableWifiConnections(AbortSignal.any([signal, AbortSignal.timeout(1500)])).catch(() => {});
+      }
       services = await discoverServices(lockdown, signal);
       if (!hasNativeServices(services)) {
         try { await mountDeveloperImage(services, signal); }
         catch (error) {
           const detail = error instanceof Error ? ` ${error.message}` : '';
-          throw new PageActionPreconditionError(`Could not mount the iPhone developer image.${detail}`, { cause: error });
+          const wifiHint = device.connection === 'wifi'
+            ? ' For the first mount after a reboot, connect the iPhone briefly over USB (or run xcrun devicectl device info ddiServices) and then unplug.'
+            : '';
+          throw new PageActionPreconditionError(`Could not mount the iPhone developer image.${detail}${wifiHint}`, { cause: error });
         }
         // RSD advertises developer services on a fresh connection after the image is mounted.
         for (const wait of [0, 250, 750, 1500]) {

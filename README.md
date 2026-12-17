@@ -4,7 +4,7 @@
 
 通过 Mearl 控制 Android 和 iOS 原生 App，并调试 Android Chrome、iOS Safari 及可调试的 App WebView。网页沿用手机原有登录态，`detach` 会保留原 App、浏览器和标签页。
 
-> **实机验证状态**：已在 iPhone 真机（USB）验证接入、页面交互、标签开关、Cookie、Mock、iframe/Shadow DOM 快照及文件上传；已在 Android 12（TCP ADB）验证原生界面、Android Chromium 调试与 App WebView。Android Chrome 网页下载、Android USB 物理连接与 iOS Wi-Fi 接入仍待实机验证。
+> **实机验证状态**：已在 iPhone 真机（USB 与 Wi-Fi）验证接入、Web Inspector、原生界面（iOS 27.3 截图、无障碍树、触摸授权）、页面交互、标签开关、Cookie、Mock、iframe/Shadow DOM 快照及文件上传；已在 Android 16（USB 与零 adb 纯 Node.js Wi-Fi 直连）及 Android 12（TCP ADB）验证原生界面，并在 Android 12（TCP ADB）验证 Android Chromium 调试与 App WebView。Android Chrome 网页下载仍待实机验证。
 
 ## 安装与准备
 
@@ -16,8 +16,8 @@ npx @mearl/setup provider install @mearl/provider-mobile
 
 按平台准备工具：
 
-- **Android**：安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)（自定义路径可通过 `MEARL_ANDROID_ADB` 指定）。USB 连接需允许 USB 调试；Android 11+ 无线调试先运行 `adb pair <地址:配对端口>`，必要时再 `adb connect <地址:连接端口>`。
-- **iOS 真机**：USB 连接后信任电脑、保持解锁，并开启「设置 → App → Safari → 高级 → Web 检查器」（macOS 使用系统 usbmuxd，Linux 需运行 usbmuxd；Wi-Fi 需先通过 USB [启用网络连接](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/#web-inspector)）。原生控制需 iOS 27+ 真机与开发者模式。
+- **Android**：USB 连接需安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)（自定义路径可通过 `MEARL_ANDROID_ADB` 指定）并允许 USB 调试。无线调试支持两种方式：① 直接在 `deviceId` 传入 `<IP:端口>`（如 `192.168.1.20:5555`）或配置 `MEARL_ANDROID_WIFI_DEVICES`，走内置纯 Node.js ADB-over-TCP，**无需安装外部 `adb`** 且不受 macOS `adb` 本地网络权限拦截；② 传统 `adb pair <地址:配对端口>` / `adb connect <地址:连接端口>`。
+- **iOS 真机**：USB 连接后信任电脑、保持解锁，并开启「设置 → App → Safari → 高级 → Web 检查器」（macOS 使用系统 usbmuxd，Linux 需运行 usbmuxd）。首次通过 USB 接入 Mearl 时会自动开启无线网络连接（`EnableWifiConnections`），之后拔线即可在同局域网下使用 Wi-Fi 调试网页与 iOS 27+ 原生界面；若企业网拦截 mDNS 广播，可直接把 iPhone IP 传给 `deviceId` 或配置 `MEARL_IOS_WIFI_DEVICES`。原生控制需 iOS 27+ 真机与开发者模式。
 - **iOS 模拟器（macOS）**：完成 Xcode 首次设置并安装 iOS Simulator runtime，设备列表中标注为 `Simulator`。`launch` 可冷启动模拟器（CLI 预留 `--timeout 120`）；原生界面与可信输入使用 Xcode XCTest（需 iOS 17+ 模拟器，首次自动构建 Runner 并缓存在 `~/Library/Caches/mearl/ios-simulator`，预留 `--timeout 90`）。同一模拟器上的原生与网页接入共用测试进程，断开最后一个接入时退出。
 
 ## 使用
@@ -49,9 +49,9 @@ mearl browser_manage --browser '<browserId>' --payload '{"operation":"detach"}'
 | 目标 | 接入方式 | 核心能力 |
 | --- | --- | --- |
 | Android Chrome / WebView | USB / 无线 ADB + CDP | 标签管理、快照与交互、截图、日志/请求/埋点、Cookie、宿主请求、Mock、请求头规则、时区、上传/下载 |
-| iOS Safari / WebView | USB / Wi-Fi / 模拟器 Web Inspector | 快照与交互（含 Mac USB 可信触摸/键盘）、截图、日志/请求/埋点、Cookie、宿主请求、Mock、请求头规则、时区、上传/下载 |
+| iOS Safari / WebView | USB / Wi-Fi / 模拟器 Web Inspector | 快照与交互（含 Mac USB / Wi-Fi 可信触摸/键盘）、截图、日志/请求/埋点、Cookie、宿主请求、Mock、请求头规则、时区、上传/下载 |
 | Android 原生界面 | USB / 无线 ADB（无辅助 APK） | 无障碍树 `@eN` 与坐标交互、滚动、输入、按键、等待、截图、带链接启动 App |
-| iOS 原生界面 | Mac USB（iOS 27+） / 模拟器 XCTest | 无障碍树 `@eN` 与坐标交互、滚动、输入、按键、等待、截图、带链接启动 App |
+| iOS 原生界面 | Mac USB / Wi-Fi（iOS 27+） / 模拟器 XCTest | 无障碍树 `@eN` 与坐标交互、滚动、输入、按键、等待、截图、带链接启动 App |
 
 各平台动作边界、上传下载环境变量（如 `MEARL_IOS_SAFARI_DOWNLOAD_DIRECTORY` / `MEARL_IOS_SAFARI_DOWNLOAD_PICKER`）、原生命令示例及目标切换细节见 [平台能力与边界](https://github.com/mearlhq/provider-mobile/blob/main/docs/platforms.md)。
 

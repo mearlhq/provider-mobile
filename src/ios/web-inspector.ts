@@ -4,7 +4,7 @@ import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Phone } from '../devices.js';
 import { binaryPlist, parsePlist, record, type Plist, type PlistRecord } from './plist.js';
-import { listMuxDevices, Lockdown, SocketStream, type ByteStream } from './usb.js';
+import { Lockdown, resolveIosDevice, SocketStream, type ByteStream, type WifiHeartbeat } from './usb.js';
 import { safariBundle, simulatorInspectorSocket, simulatorProcesses } from './simulator.js';
 
 const pageTypes = new Set(['WIRTypeWeb', 'WIRTypeWebPage', 'WIRTypePage']);
@@ -44,9 +44,13 @@ async function readProperty(stream: ByteStream, signal: AbortSignal) {
 }
 
 async function openLockdown(phone: Phone, signal: AbortSignal) {
-  const device = (await listMuxDevices(signal)).find(device => device.id === phone.id && device.connection === phone.connection);
+  const device = await resolveIosDevice(phone, signal);
   if (!device) throw new Error('The iPhone disconnected. Reconnect it and confirm that it trusts this computer.');
-  return Lockdown.open(device, signal);
+  const lock = await Lockdown.open(device, signal);
+  if (device.connection === 'usb') {
+    await lock.enableWifiConnections(AbortSignal.any([signal, AbortSignal.timeout(1500)])).catch(() => {});
+  }
+  return lock;
 }
 
 export class WebInspector {
@@ -59,7 +63,8 @@ export class WebInspector {
   private refreshedAt = 0;
   readonly events = new EventEmitter();
 
-  constructor(private readonly stream: ByteStream, private readonly simulator?: string) {}
+  constructor(private readonly stream: ByteStream, private readonly simulator?: string,
+    private readonly heartbeat?: WifiHeartbeat) {}
 
   static async open(phone: Phone, signal: AbortSignal) {
     if (phone.connection === 'simulator') {
@@ -67,12 +72,19 @@ export class WebInspector {
       return this.startStream(new SocketStream(createConnection({ path })), signal, phone.id);
     }
     const lock = await openLockdown(phone, signal);
-    try { return await this.startStream(await lock.service('com.apple.webinspector', signal), signal); }
-    finally { lock.close(); }
+    let heartbeat: WifiHeartbeat | undefined;
+    try {
+      const stream = await lock.service('com.apple.webinspector', signal);
+      heartbeat = lock.detachHeartbeat();
+      return await this.startStream(stream, signal, undefined, heartbeat);
+    } catch (error) {
+      heartbeat?.close();
+      throw error;
+    } finally { lock.close(); }
   }
 
-  private static async startStream(stream: ByteStream, signal: AbortSignal, simulator?: string) {
-    const inspector = new WebInspector(stream, simulator);
+  private static async startStream(stream: ByteStream, signal: AbortSignal, simulator?: string, heartbeat?: WifiHeartbeat) {
+    const inspector = new WebInspector(stream, simulator, heartbeat);
     try {
       await inspector.start(signal);
       return inspector;
@@ -113,6 +125,7 @@ export class WebInspector {
     if (!this.active) return;
     this.lifetime.abort(error);
     this.stream.close();
+    this.heartbeat?.close();
     this.events.emit('closed');
   }
 

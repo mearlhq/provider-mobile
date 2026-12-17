@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { forwardAndroidTcpSocket } from './android-tcp.js';
 import { executable, runCommand, type Phone, type Platform } from './devices.js';
 import type { ProviderActionContext } from '@mearl/provider';
 import { requestMobileHost } from './host-socket.js';
@@ -58,10 +59,13 @@ async function stopChild(child: ChildProcess, shutdown: () => void = () => child
   }
 }
 
-async function connectAndroid(phone: Phone, webview?: string): Promise<Tunnel> {
-  const adb = executable('android');
+async function connectAndroid(phone: Phone, signal: AbortSignal, webview?: string): Promise<Tunnel> {
   if (webview !== undefined && !/^webview_devtools_remote_\d+$/.test(webview))
     throw new Error('Invalid Android WebView debugging socket.');
+  if (phone.host) {
+    return forwardAndroidTcpSocket(phone.host, webview ?? 'chrome_devtools_remote', signal);
+  }
+  const adb = executable('android');
   const socket = `localabstract:${webview ?? 'chrome_devtools_remote'}`;
   const result = await runCommand(adb, ['-s', phone.id, 'forward', 'tcp:0', socket]);
   const port = Number(result.trim());
@@ -136,7 +140,7 @@ export async function openDebugLink(
       throw error;
     }
   }
-  const link = await connectAndroid(phone, webview);
+  const link = await connectAndroid(phone, signal, webview);
   try {
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {

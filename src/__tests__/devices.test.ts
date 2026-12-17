@@ -1,9 +1,19 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { formatAdbPublicKey, listConfiguredAndroidWifiDevices, parseAndroidWifiSpec, signAdbToken } from '../android-tcp.js';
 import { discoverPhones, parseAdbDevices } from '../devices.js';
-import { listMuxDevices } from '../ios/usb.js';
+import { listConfiguredWifiDevices, listMuxDevices, parseWifiDeviceSpec } from '../ios/usb.js';
 import { discoverSimulators } from '../ios/simulator.js';
 
-vi.mock('../ios/usb.js', () => ({ listMuxDevices: vi.fn() }));
+vi.mock('../android-tcp.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../android-tcp.js')>(),
+  listConfiguredAndroidWifiDevices: vi.fn(async () => []),
+}));
+vi.mock('../ios/usb.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../ios/usb.js')>(),
+  listMuxDevices: vi.fn(),
+  listConfiguredWifiDevices: vi.fn(async () => []),
+}));
 vi.mock('../ios/simulator.js', () => ({ discoverSimulators: vi.fn(async () => []) }));
 
 describe('phone discovery', () => {
@@ -71,5 +81,51 @@ describe('phone discovery', () => {
     vi.mocked(listMuxDevices).mockRejectedValueOnce(new Error('usbmuxd is unavailable'));
     vi.mocked(discoverSimulators).mockResolvedValueOnce([simulator]);
     await expect(discoverPhones('ios')).resolves.toEqual({ platform: 'ios', devices: [simulator] });
+  });
+
+  it('merges configured direct-IP iOS Wi-Fi devices and parses IP specs strictly', async () => {
+    vi.mocked(listMuxDevices).mockResolvedValueOnce([
+      { id: 'abcd-01', connection: 'usb', number: 3 },
+    ]);
+    vi.mocked(listConfiguredWifiDevices).mockResolvedValueOnce([
+      { id: 'abcd-01', connection: 'wifi', host: '192.0.2.10', name: 'Phone A' },
+      { id: 'abcd-02', connection: 'wifi', host: '192.0.2.20', name: 'Phone B' },
+    ]);
+    expect((await discoverPhones('ios')).devices).toEqual([
+      { id: 'abcd-01', connection: 'usb', name: 'iPhone / iPad', status: 'ready' },
+      { id: 'abcd-02', connection: 'wifi', name: 'Phone B', status: 'ready', host: '192.0.2.20' },
+    ]);
+    expect(parseWifiDeviceSpec('00000000-0000000000000001@192.0.2.10')).toEqual({
+      id: '00000000-0000000000000001', host: '192.0.2.10',
+    });
+    expect(parseWifiDeviceSpec('192.0.2.10')).toEqual({ host: '192.0.2.10' });
+    expect(parseWifiDeviceSpec('[fd00::1]')).toEqual({ host: 'fd00::1' });
+    expect(parseWifiDeviceSpec('iphone.local')).toBeUndefined();
+    expect(parseWifiDeviceSpec('not-an-ip')).toBeUndefined();
+  });
+
+  it('discovers direct-IP Android Wi-Fi devices even when adb is missing and validates ADB keys', async () => {
+    vi.mocked(listConfiguredAndroidWifiDevices).mockResolvedValueOnce([
+      { id: '192.0.2.30:5555', name: 'Pixel 9', host: '192.0.2.30:5555' },
+    ]);
+    const result = await discoverPhones('android', async () => {
+      throw Object.assign(new Error('adb missing'), { code: 'ENOENT' });
+    });
+    expect(result).toEqual({
+      platform: 'android',
+      devices: [
+        { id: '192.0.2.30:5555', name: 'Pixel 9', connection: 'wifi', status: 'ready', host: '192.0.2.30:5555' },
+      ],
+    });
+    expect(parseAndroidWifiSpec('192.0.2.30:5555')).toEqual({ id: '192.0.2.30:5555', host: '192.0.2.30', port: 5555 });
+    expect(parseAndroidWifiSpec('192.0.2.30')).toEqual({ id: '192.0.2.30:5555', host: '192.0.2.30', port: 5555 });
+    expect(parseAndroidWifiSpec('[fd00::1]:5555')).toEqual({ id: '[fd00::1]:5555', host: 'fd00::1', port: 5555 });
+    expect(parseAndroidWifiSpec('phone.local:5555')).toBeUndefined();
+
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pub = formatAdbPublicKey(publicKey, 'test@host');
+    expect(pub).toMatch(/^[A-Za-z0-9+/=]+ test@host\n$/);
+    expect(Buffer.from(pub.split(' ')[0], 'base64')).toHaveLength(524);
+    expect(signAdbToken(privateKey, Buffer.alloc(20, 7))).toHaveLength(256);
   });
 });

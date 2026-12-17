@@ -23,6 +23,7 @@ import {
   type ProviderPackageMetadata,
   type ProviderStringSchema,
 } from '@mearl/provider';
+import { parseAndroidWifiSpec, probeAndroidWifiDevice, runAndroidTcpCommand } from './android-tcp.js';
 import { discoverPhones, executable, phoneHelp, type Message, type Phone, type Platform } from './devices.js';
 import { discoverAndroidWebViews, type AndroidWebView } from './android-webviews.js';
 import { AdbFiles } from './adb-files.js';
@@ -32,6 +33,7 @@ import { IosNative, type IosNativeMode } from './ios-native.js';
 import { AndroidNative, type AndroidUrlIntent } from './android-native.js';
 import { discoverNativePhones, nativePhoneHelp } from './ios/device.js';
 import { simctl } from './ios/simulator.js';
+import { parseWifiDeviceSpec, probeWifiIosDevice } from './ios/usb.js';
 import {
   MobileScreenServer,
   parseImageDimensions,
@@ -177,6 +179,7 @@ interface AttachedPhone {
   files?: AdbFiles;
   native?: IosNative | AndroidNative;
   deviceId: string;
+  deviceHost?: string;
   deviceName?: string;
   platform: Platform;
   connectionType: Phone['connection'];
@@ -521,7 +524,9 @@ export class MobileProvider {
 
   private async captureWebTarget(entry: AttachedPhone, signal: AbortSignal): Promise<CapturedScreenImage> {
     if (entry.platform === 'android') {
-      const bytes = await this.deps.captureAndroidScreen(entry.deviceId, signal);
+      const bytes = entry.deviceHost
+        ? await runAndroidTcpCommand(entry.deviceHost, ['exec-out', 'screencap', '-p'], signal)
+        : await this.deps.captureAndroidScreen(entry.deviceId, signal);
       const meta = parseImageDimensions(bytes);
       if (!meta) throw new Error('The Android device did not return a valid screenshot.');
       return { bytes, ...meta };
@@ -601,6 +606,21 @@ export class MobileProvider {
     return { kind: 'mobile-screen', url, sensitive: true };
   }
 
+  private async resolveDirectWifi(platform: Platform, deviceId: string | undefined, signal: AbortSignal): Promise<Phone | undefined> {
+    if (!deviceId) return undefined;
+    const deadlineSignal = AbortSignal.any([signal, AbortSignal.timeout(4_000)]);
+    if (platform === 'android') {
+      if (!parseAndroidWifiSpec(deviceId)) return undefined;
+      const probed = await probeAndroidWifiDevice(deviceId, deadlineSignal);
+      if (!probed) return undefined;
+      return { id: probed.id, name: probed.name, connection: 'wifi', status: 'ready', host: probed.host };
+    }
+    if (!parseWifiDeviceSpec(deviceId)) return undefined;
+    const probed = await probeWifiIosDevice(deviceId, deadlineSignal);
+    if (!probed) return undefined;
+    return { id: probed.id, name: probed.name ?? 'iPhone / iPad', connection: 'wifi', status: 'ready', host: probed.host };
+  }
+
   private async openNative(platform: Platform, deviceId?: string, appId?: string, attachOnly = false, deadline?: number,
     mode: IosNativeMode = appId ? 'app' : 'screen', url?: string, intent?: AndroidUrlIntent): Promise<ProviderBrowser> {
     if (mode === 'app' && !appId) throw new PageActionPreconditionError('Supply appId to select a native App target.');
@@ -608,10 +628,11 @@ export class MobileProvider {
       throw new PageActionPreconditionError('Omit appId to attach to the current screen, or allow launch to open the specified App.');
     const signal = this.shutdown.signal;
     const { devices, problem } = await (platform === 'ios' ? this.deps.discoverNative() : this.deps.discover(platform));
-    if (problem) throw new Error(`${problem.code}: ${problem.message.en}`);
     const ready = devices.filter(phone => phone.status === 'ready' && attachable(phone, attachOnly));
     if (!deviceId && ready.length > 1) throw new Error('Supply providerOptions.deviceId to select a phone.');
-    const phone = deviceId ? ready.find(candidate => candidate.id === deviceId) : ready[0];
+    let phone = deviceId ? ready.find(candidate => candidate.id === deviceId) : ready[0];
+    if (!phone) phone = await this.resolveDirectWifi(platform, deviceId, signal);
+    if (!phone && problem) throw new Error(`${problem.code}: ${problem.message.en}`);
     if (!phone) throw new Error(`DEVICE_NOT_READY: ${platform === 'ios' ? nativePhoneHelp.en : phoneHelp.android.en}`);
     const targetAppId = mode === 'app' ? appId : undefined;
     const key = createHash('sha256').update(`${phone.id}\0${targetAppId ?? ''}`).digest('hex').slice(0, 20);
@@ -650,7 +671,7 @@ export class MobileProvider {
         details: { platform, connection: phone.connection, ...(targetAppId ? { appId: targetAppId } : {}) },
       };
       this.phones.set(browserId, {
-        browser, native, nativeTarget: true, platform, deviceId: phone.id, deviceName: phone.name, connectionType: phone.connection, missedProbes: 0,
+        browser, native, nativeTarget: true, platform, deviceId: phone.id, deviceHost: phone.host, deviceName: phone.name, connectionType: phone.connection, missedProbes: 0,
       });
       this.publish();
       return browser;
@@ -680,8 +701,8 @@ export class MobileProvider {
         }
         return run(simulatorScreen);
       }
-      if (phone.connection !== 'usb')
-        throw new PageActionPreconditionError('Native Safari UI requires a trusted iPhone connected to this Mac over USB.');
+      if (phone.connection !== 'usb' && phone.connection !== 'wifi')
+        throw new PageActionPreconditionError('Native Safari UI requires a trusted iPhone connected to this Mac over USB or Wi-Fi.');
       const native = await IosNative.open(phone, bundleId, true, signal, deadline);
       try { return await run(native); }
       finally { await native.dispose(); }
@@ -726,9 +747,10 @@ export class MobileProvider {
     if (socket && platform !== 'android') throw new Error('webview selects an Android App WebView.');
     const { devices, problem } = await this.deps.discover(platform);
     assertPending();
-    if (problem) throw new Error(`${problem.code}: ${problem.message.en}`);
     const ready = devices.filter(phone => phone.status === 'ready' && attachable(phone, attachOnly));
-    const phone = deviceId ? devices.find(candidate => candidate.id === deviceId) : ready[0];
+    let phone = deviceId ? devices.find(candidate => candidate.id === deviceId) : ready[0];
+    if (!phone) phone = await this.resolveDirectWifi(platform, deviceId, signal);
+    if (!phone && problem) throw new Error(`${problem.code}: ${problem.message.en}`);
     if (!deviceId && ready.length > 1)
       throw new Error(
         `MULTIPLE_DEVICES: See mearl mobile --help for the ${platform} device query, then supply providerOptions.deviceId.`,
@@ -848,7 +870,7 @@ export class MobileProvider {
         link.headerRules, phone.connection === 'simulator') : undefined;
       const files = platform === 'android' ? new AdbFiles(phone, connection, link.endpoint) : undefined;
       this.phones.set(browserId, {
-        browser, link, connection, safari, webview, files, platform, deviceId: phone.id, deviceName: phone.name, connectionType: phone.connection,
+        browser, link, connection, safari, webview, files, platform, deviceId: phone.id, deviceHost: phone.host, deviceName: phone.name, connectionType: phone.connection,
         disposeSafariNative: native?.dispose, browserLaunched: !attachOnly, missedProbes: 0,
       });
       this.publish();

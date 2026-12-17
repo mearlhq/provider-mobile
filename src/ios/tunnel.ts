@@ -8,6 +8,11 @@ const udp = 17;
 const ipv6Size = 40;
 const tcpSize = 20;
 const fin = 1, syn = 2, rst = 4, push = 8, ack = 16;
+const maxSendWindow = 128 * 1024;
+const retransmitWaits = [400, 800, 1600, 3200, 6400];
+
+function seqGt(a: number, b: number) { return ((a - b) | 0) > 0; }
+function seqLe(a: number, b: number) { return ((a - b) | 0) <= 0; }
 
 function ipv6(address: string) {
   if (!isIPv6(address) || address.includes('.') || address.includes('%')) throw new Error('Invalid iOS tunnel address.');
@@ -150,16 +155,29 @@ export class DeviceTunnel {
   }
 }
 
+interface InFlightSegment {
+  sequence: number;
+  end: number;
+  flags: number;
+  payload: Buffer;
+}
+
 class TunnelTcp implements ByteStream {
   private readonly input = new StreamBuffer();
   private readonly closed = new AbortController();
   private nextSend = randomInt(0, 2 ** 32);
+  private sendUnacked = this.nextSend;
   private nextReceive?: number;
   private peerSegmentSize = 1440;
+  private peerWindow = 65535;
+  private peerWindowShift = 0;
   private unackedBytes = 0;
   private unackedSegments = 0;
   private ackTimer?: ReturnType<typeof setTimeout>;
   private confirm?: (acknowledged: number) => void;
+  private readonly inFlight: InFlightSegment[] = [];
+  private inFlightBytes = 0;
+  private progressWake?: () => void;
   private outgoing = Promise.resolve();
 
   constructor(private readonly tunnel: DeviceTunnel, readonly localPort: number, readonly remotePort: number) {
@@ -167,8 +185,9 @@ class TunnelTcp implements ByteStream {
   }
 
   async open(signal: AbortSignal) {
-    await this.transmit(syn, Buffer.alloc(0), signal);
+    await this.transmitSyn(signal);
     if (this.nextReceive === undefined) throw new Error('The iPhone service did not establish a TCP connection.');
+    this.sendUnacked = this.nextSend;
   }
 
   private clearAckTimer() {
@@ -213,22 +232,22 @@ class TunnelTcp implements ByteStream {
     return this.tunnel.send(tcp, packet);
   }
 
-  private async transmit(flags: number, payload: Buffer, signal: AbortSignal) {
+  private async transmitSyn(signal: AbortSignal) {
     const deadline = AbortSignal.any([signal, this.closed.signal]);
     deadline.throwIfAborted();
     const sequence = this.nextSend;
-    const after = (sequence + payload.length + Number(flags === syn)) >>> 0;
+    const after = (sequence + 1) >>> 0;
     this.nextSend = after;
     let accepted = false;
     let wake!: () => void;
     const acknowledged = new Promise<void>(resolve => { wake = resolve; });
     this.confirm = value => {
-      if (value === after && (flags !== syn || this.nextReceive !== undefined)) { accepted = true; wake(); }
+      if (value === after && this.nextReceive !== undefined) { accepted = true; wake(); }
     };
     try {
       for (const wait of [200, 400, 800, 1600, 3200]) {
         deadline.throwIfAborted();
-        await this.packet(flags, payload, sequence);
+        await this.packet(syn, Buffer.alloc(0), sequence);
         if (accepted) return;
         const timer = new AbortController();
         try {
@@ -243,19 +262,81 @@ class TunnelTcp implements ByteStream {
     } finally { this.confirm = undefined; }
   }
 
+  private waitForProgress(ms: number, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
+    return new Promise<boolean>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => finish(false), ms);
+      const onAbort = () => finish(false, signal.reason);
+      const finish = (progressed: boolean, error?: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        if (this.progressWake === wake) this.progressWake = undefined;
+        if (error !== undefined) reject(error);
+        else resolve(progressed);
+      };
+      const wake = () => finish(true);
+      this.progressWake = wake;
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  private async sendData(data: Buffer) {
+    const signal = this.closed.signal;
+    let offset = 0;
+    let retries = 0;
+    let lastUnacked = this.sendUnacked;
+    try {
+      while (offset < data.length || this.inFlight.length > 0) {
+        signal.throwIfAborted();
+        const windowLimit = Math.max(this.peerSegmentSize, Math.min(this.peerWindow, maxSendWindow));
+        while (offset < data.length && (this.inFlightBytes === 0 || this.inFlightBytes + Math.min(this.peerSegmentSize, data.length - offset) <= windowLimit)) {
+          const chunk = data.subarray(offset, offset + this.peerSegmentSize);
+          const isLast = offset + chunk.length >= data.length;
+          const willFill = this.inFlightBytes + chunk.length + this.peerSegmentSize > windowLimit;
+          const flags = isLast || willFill ? (ack | push) : ack;
+          const sequence = this.nextSend;
+          const end = (sequence + chunk.length) >>> 0;
+          this.nextSend = end;
+          const segment: InFlightSegment = { sequence, end, flags, payload: chunk };
+          this.inFlight.push(segment);
+          this.inFlightBytes += chunk.length;
+          offset += chunk.length;
+          await this.packet(flags, chunk, sequence);
+        }
+        if (this.inFlight.length === 0) continue;
+        const wait = retransmitWaits[Math.min(retries, retransmitWaits.length - 1)];
+        const progressed = await this.waitForProgress(wait, signal);
+        if (this.sendUnacked !== lastUnacked) {
+          lastUnacked = this.sendUnacked;
+          retries = 0;
+          continue;
+        }
+        if (progressed) continue;
+        if (++retries > retransmitWaits.length) {
+          throw new Error('The iPhone TCP service did not acknowledge its data.');
+        }
+        const head = this.inFlight[0];
+        if (head) await this.packet(head.flags, head.payload, head.sequence);
+      }
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+
   read(size: number, signal?: AbortSignal) { return this.input.read(size, signal); }
 
   write(data: Buffer): Promise<void> {
-    const output = this.outgoing.then(async () => {
-      for (let index = 0; index < data.length; index += this.peerSegmentSize) {
-        await this.transmit(ack | push, data.subarray(index, index + this.peerSegmentSize), this.closed.signal);
-      }
-    });
+    if (!data.length) return Promise.resolve();
+    const output = this.outgoing.then(() => this.sendData(data));
     this.outgoing = output.catch(() => {});
     return output;
   }
 
-  private parsePeerMss(packet: Buffer, headerEnd: number) {
+  private parsePeerOptions(packet: Buffer, headerEnd: number) {
     for (let offset = tcpSize; offset < headerEnd;) {
       const kind = packet[offset];
       if (kind === 0) break;
@@ -266,6 +347,8 @@ class TunnelTcp implements ByteStream {
       if (kind === 2 && len === 4) {
         const mss = packet.readUInt16BE(offset + 2);
         if (mss >= 536) this.peerSegmentSize = Math.min(mss, this.tunnel.segmentSize);
+      } else if (kind === 3 && len === 3) {
+        this.peerWindowShift = Math.min(14, packet[offset + 2]);
       }
       offset += len;
     }
@@ -279,14 +362,30 @@ class TunnelTcp implements ByteStream {
     const sequence = packet.readUInt32BE(4);
     const response = packet.readUInt32BE(8);
     if (flags & syn) {
-      this.parsePeerMss(packet, start);
+      this.parsePeerOptions(packet, start);
+      this.peerWindow = packet.readUInt16BE(14) << this.peerWindowShift;
       if (this.nextReceive === undefined && flags & ack && response === this.nextSend) this.nextReceive = (sequence + 1) >>> 0;
       if (this.nextReceive !== undefined) await this.flushAck();
       if (flags & ack) this.confirm?.(response);
       return;
     }
     if (this.nextReceive === undefined) return;
-    if (flags & ack) this.confirm?.(response);
+    const advertised = packet.readUInt16BE(14) << this.peerWindowShift;
+    const windowGrew = advertised > this.peerWindow;
+    this.peerWindow = advertised;
+    if (flags & ack) {
+      this.confirm?.(response);
+      let advanced = false;
+      if (seqGt(response, this.sendUnacked) && seqLe(response, this.nextSend)) {
+        this.sendUnacked = response;
+        while (this.inFlight.length > 0 && seqLe(this.inFlight[0].end, response)) {
+          const done = this.inFlight.shift()!;
+          this.inFlightBytes -= done.payload.length;
+        }
+        advanced = true;
+      }
+      if (advanced || windowGrew) this.progressWake?.();
+    }
     const payload = packet.subarray(start);
     if (payload.length || flags & fin) {
       const inOrder = sequence === this.nextReceive;

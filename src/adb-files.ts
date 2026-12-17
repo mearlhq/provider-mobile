@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import type { PageDownloadParams } from '@mearl/browser-core';
 import type { JsonObject, JsonValue } from '@mearl/provider';
 import { WebSocket } from 'ws';
+import { runAndroidTcpCommand } from './android-tcp.js';
 import { executable, type Phone } from './devices.js';
 import { assignSafariFiles, withStagedSafariFiles } from './safari-upload.js';
 import type { BrowserConnection } from './transport.js';
@@ -30,9 +31,15 @@ export class AdbFiles {
     private readonly endpoint: string,
   ) {}
 
-  private invokeAdb(args: string[], deadline?: number, signal?: AbortSignal) {
+  private async invokeAdb(args: string[], deadline?: number, signal?: AbortSignal) {
+    const timeout = Math.max(1, Math.min(90_000, (deadline ?? Infinity) - Date.now()));
+    if (this.phone.host) {
+      const limit = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
+      const stdout = (await runAndroidTcpCommand(this.phone.host, args, limit)).toString('utf8');
+      return { stdout, stderr: '' };
+    }
     return exec(executable('android'), ['-s', this.phone.id, ...args], {
-      signal, timeout: Math.max(1, Math.min(90_000, (deadline ?? Infinity) - Date.now())),
+      signal, timeout,
       maxBuffer: 1024 * 1024, windowsHide: true,
     });
   }

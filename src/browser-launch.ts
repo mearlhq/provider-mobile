@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { runAndroidTcpCommand } from './android-tcp.js';
 import { executable, type Phone, type Platform } from './devices.js';
 import { bootSimulator, safariBundle, simctl } from './ios/simulator.js';
 
@@ -16,9 +17,11 @@ export async function launchPhoneBrowser(
     return;
   }
   try {
-    const args = ['-s', phone.id, 'shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN',
+    const shellArgs = ['shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN',
       '-c', 'android.intent.category.LAUNCHER', '-p', 'com.android.chrome'];
-    const { stdout } = await exec(executable('android'), args, { signal, timeout: 15_000, maxBuffer: 64 * 1024, windowsHide: true });
+    const stdout = phone.host
+      ? (await runAndroidTcpCommand(phone.host, shellArgs, AbortSignal.any([signal, AbortSignal.timeout(15_000)]))).toString('utf8')
+      : (await exec(executable('android'), ['-s', phone.id, ...shellArgs], { signal, timeout: 15_000, maxBuffer: 64 * 1024, windowsHide: true })).stdout;
     if (/^(?:Error:|Error type|Status: (?!ok\b))/im.test(stdout))
       throw new Error('Android rejected the Chrome launch request.');
   } catch (error) {

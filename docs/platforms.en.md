@@ -26,7 +26,7 @@ Safari and inspectable App WebViews attach through Web Inspector. Open the first
 - **Network and uploads**: Supports cookies (pass `tabId` to choose the store), host `send_request`, response mocks, `set_rule` (`modifyHeaders`; pass the foreground page's `tabId` with multiple tabs), and `page_upload` (up to 32 MiB per selection). `set_timezone` overrides page JS `Date` / `Intl` timezone (empty string restores); tab recording is unavailable.
 - **Snapshots and input**:
   - `page_snapshot` infers text and roles from the DOM (including open shadow roots and accessible iframes in `full`/`dom` modes; no WebMCP catalog).
-  - `page_click`, `page_drag`, and `page_press` send synthetic page events in `auto`/`dom` modes; use `clickMode: "touch"`, `dragMode: "touch"`, or `pressMode: "keyboard"` for trusted input (requires Mac USB native iOS support and a foreground page). When a native dialog blocks Web Inspector, request a `full` snapshot on the same `browserId`/`tabId` to interact with native refs.
+  - `page_click`, `page_drag`, and `page_press` send synthetic page events in `auto`/`dom` modes; use `clickMode: "touch"`, `dragMode: "touch"`, or `pressMode: "keyboard"` for trusted input (requires Mac USB / Wi-Fi native iOS support and a foreground page). When a native dialog blocks Web Inspector, request a `full` snapshot on the same `browserId`/`tabId` to interact with native refs.
   - `page_hover` sends synthetic mouse events; `page_navigate` supports URLs, refresh, and `history: "back" | "forward"`.
 - **Downloads (`page_download`)**:
   - Supports same-origin HTTP(S)/Blob links and Web Inspector-readable HTTP attachments (up to 4 MiB; pass `url` to narrow matches).
@@ -36,7 +36,7 @@ Safari and inspectable App WebViews attach through Web Inspector. Open the first
 
 ## Native iOS interface
 
-For physical devices, connect a trusted iPhone running iOS 27 or later to a Mac over USB. If Developer Mode is off, the Provider prompts to enable it; if missing, it downloads, verifies, and mounts the Cryptex1 developer image (requires network on first mount). Simulators use the same actions with their `deviceId`.
+For physical devices, connect a trusted iPhone running iOS 27 or later to a Mac over USB or Wi-Fi. If Developer Mode is off, the Provider prompts to enable it; if missing, it downloads, verifies, and mounts the Cryptex1 developer image (requires network on first mount; if the first mount after a reboot times out over Wi-Fi, connect briefly over USB or run `xcrun devicectl device info ddiServices`, then unplug). Simulators use the same actions with their `deviceId`.
 
 ```sh
 mearl browser_manage --local --timeout 180 --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
@@ -70,3 +70,23 @@ mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","pro
 ```
 
 - **Switching native and web targets**: Native and web targets on the same device have separate `browserId` values. Launch the native target again to bring the app to the foreground, and re-run `tab_list` / `page_snapshot` after switching. Unlock or reconnect before re-attaching if the screen locks or the connection drops.
+
+## Wireless debugging and troubleshooting
+
+### Android wireless debugging
+
+Two wireless modes are supported:
+1. **Built-in Node.js direct Wi-Fi ADB (recommended, no external `adb` required)**:
+   - Once the phone exposes a TCP ADB port (e.g. via Wireless Debugging or `adb tcpip 5555`), pass `<ip:port>` (such as `192.168.1.20:5555`) directly as `providerOptions.deviceId`, or set `MEARL_ANDROID_WIFI_DEVICES=192.168.1.20:5555` (comma-separated for multiple devices).
+   - The Provider reuses `~/.android/adbkey` (auto-generating an RSA key pair if absent; accept the phone's debugging prompt on first connect) and connects directly from Node.js, avoiding macOS Local Network blocks (`Bad file descriptor` / `No route to host`) on standalone `adb` binaries.
+2. **Standard `adb` wireless pairing**:
+   - Enable **Developer options → Wireless debugging**, run `adb pair <ip:pairing-port>` (and `adb connect <ip:connection-port>` if needed), and verify `adb devices -l` shows `device`.
+
+### iOS wireless debugging
+
+1. **Initial setup**: Connect a trusted iPhone over USB once and attach with Mearl; the Provider automatically enables `EnableWifiConnections` under `com.apple.mobile.wireless_lockdown` (or enable "Show this iPhone when on Wi-Fi" in Finder / "Connect via network" in Xcode).
+2. **Unplug and use**: Keep the iPhone unlocked. On a flat LAN, `usbmuxd` discovers the device automatically as `Wi-Fi`. The Provider maintains `com.apple.mobile.heartbeat` automatically for both Web Inspector and native iOS 27+ control.
+3. **Troubleshooting routed/enterprise Wi-Fi (mDNS blocked)**:
+   - If `browser_list` does not show the wireless iPhone, read its IP from **Settings → Wi-Fi → (i)** and verify `ping <ip>` and TCP port `62078` are reachable.
+   - When IP unicast works but mDNS is blocked, pass the IP directly (`192.168.1.20` or `<UDID>@<IP>`) as `providerOptions.deviceId`, or set `MEARL_IOS_WIFI_DEVICES=192.168.1.20` (comma-separated for multiple devices).
+   - If the first Developer Disk Image (DDI) mount after a phone reboot times out over Wi-Fi, connect briefly over USB (or run `xcrun devicectl device info ddiServices`) once, then unplug and continue wirelessly.
