@@ -239,8 +239,6 @@ export class MobileProvider {
         if (!entry) throw new Error('Mobile browser is no longer attached.');
         if (entry.nativeTarget) return this.endNative(browserId, entry, false);
         await this.disconnect(entry, true);
-        if (this.phones.get(browserId) === entry) this.phones.delete(browserId);
-        this.publish();
         return { detached: true };
       },
       close: ({ browserId }, { deadline }) => {
@@ -713,8 +711,6 @@ export class MobileProvider {
         await entry.native.close(deadline);
       }
       await this.disconnect(entry);
-      this.phones.delete(browserId);
-      this.publish();
       return close ? { closed: true } : { detached: true };
     });
   }
@@ -866,6 +862,9 @@ export class MobileProvider {
   private async disconnect(entry: AttachedPhone, release = false): Promise<void> {
     this.screenServer.remove(entry.browser.browserId);
     if (entry.cleanup) return entry.cleanup;
+    const removed = this.phones.get(entry.browser.browserId) === entry
+      ? this.phones.delete(entry.browser.browserId)
+      : false;
     const disconnectedOps = entry.browser.operations?.filter(op => op !== 'access');
     if (entry.native) {
       const native = entry.native;
@@ -878,7 +877,10 @@ export class MobileProvider {
       await native.dispose();
       return;
     }
-    if (!entry.connection && !entry.link) return;
+    if (!entry.connection && !entry.link) {
+      if (removed) this.publish();
+      return;
+    }
     const connection = entry.connection;
     entry.browser = {
       ...entry.browser, status: 'running_disconnected', control: { kind: 'none' },

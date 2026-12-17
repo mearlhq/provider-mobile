@@ -547,7 +547,7 @@ describe('mobile Provider runtime', () => {
     }));
   });
 
-  it('cleans up a failed attach and publishes link loss before allowing a new attach', async () => {
+  it('cleans up a failed attach and removes the entry on link loss before allowing a new attach', async () => {
     vi.useFakeTimers();
     const { provider, runtime, openConnection, probe, stopLink } = fixture();
     await provider.start();
@@ -558,29 +558,45 @@ describe('mobile Provider runtime', () => {
     const browser = await runtime.launch({ platform: 'android' });
     probe.mockResolvedValue(false);
     await vi.advanceTimersByTimeAsync(6_000);
-    expect(await runtime.listBrowsers()).toMatchObject([
-      {
-        browserId: browser.browserId,
-        status: 'running_disconnected',
-        control: { kind: 'none' },
-      },
-    ]);
+    expect(await runtime.listBrowsers()).toEqual([]);
     const reattached = await runtime.launch({ platform: 'android' });
     expect(reattached).toEqual(browser);
     await provider.stop();
     expect(stopLink).toHaveBeenCalledTimes(3);
   });
 
-  it('retires a stopped Native Host even if the forwarding endpoint still responds', async () => {
+  it('retires and removes a stopped Native Host even if the forwarding endpoint still responds', async () => {
     vi.useFakeTimers();
     const { provider, runtime, openConnection, isAlive } = fixture();
     await provider.start();
     const browser = await runtime.launch({ platform: 'android' });
     isAlive.mockReturnValueOnce(false);
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(await runtime.listBrowsers()).toMatchObject([{ status: 'running_disconnected' }]);
+    expect(await runtime.listBrowsers()).toEqual([]);
     expect(await runtime.launch({ platform: 'android' })).toEqual(browser);
     expect(openConnection).toHaveBeenCalledTimes(2);
+    await provider.stop();
+  });
+
+  it('removes a native target from the browser list after consecutive failed probes', async () => {
+    vi.useFakeTimers();
+    const { provider, runtime, openAndroidNative } = fixture([usb]);
+    const alive = vi.fn(async () => false);
+    const dispose = vi.fn(async () => {});
+    openAndroidNative.mockResolvedValueOnce({
+      title: 'Android screen',
+      owned: false,
+      actions: ['page_screenshot', 'tab_list'],
+      alive,
+      dispose,
+      invalidate: vi.fn(),
+    } as unknown as AndroidNative);
+    await provider.start();
+    await runtime.attach({ platform: 'android', nativeApp: true });
+    expect(await runtime.listBrowsers()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(await runtime.listBrowsers()).toEqual([]);
+    expect(dispose).toHaveBeenCalledOnce();
     await provider.stop();
   });
 
