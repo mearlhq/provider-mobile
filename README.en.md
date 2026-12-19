@@ -1,8 +1,14 @@
 # Mobile Provider
 
-[简体中文](README.md) | [English](README.en.md)
+[![Mearl GitHub Stars](https://img.shields.io/github/stars/mearlhq/mearl?style=social&label=Mearl)](https://github.com/mearlhq/mearl)
+[![npm](https://img.shields.io/npm/v/@mearl/provider-mobile?color=2563eb)](https://www.npmjs.com/package/@mearl/provider-mobile)
+[![npm downloads](https://img.shields.io/npm/dm/@mearl/provider-mobile?color=2563eb)](https://www.npmjs.com/package/@mearl/provider-mobile)
+[![CI](https://github.com/mearlhq/provider-mobile/actions/workflows/ci.yml/badge.svg)](https://github.com/mearlhq/provider-mobile/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/mearlhq/provider-mobile?color=64748b)](LICENSE)
 
-Control native Android and iOS apps, and debug Android Chrome, iOS Safari, and inspectable App WebViews with Mearl. Web pages keep the phone's existing signed-in state, and `detach` leaves the app, browser, and tabs open.
+[简体中文](README.md) · [English](README.en.md) · [Mearl](https://github.com/mearlhq/mearl/blob/main/README.en.md) · [Installation](https://mearlhq.github.io/mearl/en/installation.html)
+
+Official mobile provider for [Mearl](https://github.com/mearlhq/mearl) to control native Android and iOS apps, and debug Android Chrome, iOS Safari, and inspectable App WebViews. Web pages keep the phone's existing signed-in state, and `detach` leaves the app, browser, and tabs open.
 
 > **Hardware verification**: USB and Wi-Fi attachment, Web Inspector, native iOS 27.3 UI (screenshots, accessibility snapshots, touch authorization), page interactions, debug tabs, cookies, mocks, iframe/shadow DOM snapshots, and file uploads in Safari have been verified on a physical iPhone; native Android UI has been verified on Android 16 over USB and direct Node.js Wi-Fi ADB (without external `adb`) as well as Android 12 over TCP ADB, and Android Chromium debugging and Android App WebViews have been verified on Android 12 over TCP ADB. Android Chrome downloads still need physical-device verification.
 
@@ -67,3 +73,5 @@ npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to
 ## Acknowledgments
 
 Thanks to [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) and [iphone-cli](https://github.com/HyunSeob/iphone-cli) for reference implementations of iOS device communication, web inspection, and native interactions, [Pinky](https://github.com/DIYgod/pinky/blob/fc9b5e6ea400/internal/driver/ios/apps.go#L631-L657) for documenting the CoreDevice URL parameter, [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) for mirroring Apple's developer image assets, [inspect-webkit](https://github.com/EvanBacon/inspect-webkit) for Simulator Web Inspector transport reference, and [Appium WebDriverAgent](https://github.com/appium/appium-ios/tree/main/packages/webdriveragent) for XCTest gestures across displays.
+
+Source code is available under the [Apache-2.0 license](LICENSE).

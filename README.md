@@ -1,8 +1,14 @@
 # 手机 Provider
 
-[简体中文](README.md) | [English](README.en.md)
+[![Mearl GitHub Stars](https://img.shields.io/github/stars/mearlhq/mearl?style=social&label=Mearl)](https://github.com/mearlhq/mearl)
+[![npm](https://img.shields.io/npm/v/@mearl/provider-mobile?color=2563eb)](https://www.npmjs.com/package/@mearl/provider-mobile)
+[![npm downloads](https://img.shields.io/npm/dm/@mearl/provider-mobile?color=2563eb)](https://www.npmjs.com/package/@mearl/provider-mobile)
+[![CI](https://github.com/mearlhq/provider-mobile/actions/workflows/ci.yml/badge.svg)](https://github.com/mearlhq/provider-mobile/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/mearlhq/provider-mobile?color=64748b)](LICENSE)
 
-通过 Mearl 控制 Android 和 iOS 原生 App，并调试 Android Chrome、iOS Safari 及可调试的 App WebView。网页沿用手机原有登录态，`detach` 会保留原 App、浏览器和标签页。
+[简体中文](README.md) · [English](README.en.md) · [Mearl 主仓](https://github.com/mearlhq/mearl) · [安装指南](https://mearlhq.github.io/mearl/installation.html)
+
+[Mearl](https://github.com/mearlhq/mearl) 官方手机 Provider，用于控制 Android 和 iOS 原生 App，并调试 Android Chrome、iOS Safari 及可调试的 App WebView。网页沿用手机原有登录态，`detach` 会保留原 App、浏览器和标签页。
 
 > **实机验证状态**：已在 iPhone 真机（USB 与 Wi-Fi）验证接入、Web Inspector、原生界面（iOS 27.3 截图、无障碍树、触摸授权）、页面交互、标签开关、Cookie、Mock、iframe/Shadow DOM 快照及文件上传；已在 Android 16（USB 与零 adb 纯 Node.js Wi-Fi 直连）及 Android 12（TCP ADB）验证原生界面，并在 Android 12（TCP ADB）验证 Android Chromium 调试与 App WebView。Android Chrome 网页下载仍待实机验证。
 
@@ -67,3 +73,5 @@ npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to
 ## 致谢
 
 感谢 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 和 [iphone-cli](https://github.com/HyunSeob/iphone-cli) 为 iOS 设备通信、网页调试和原生操作提供实现参考，[Pinky](https://github.com/DIYgod/pinky/blob/fc9b5e6ea400/internal/driver/ios/apps.go#L631-L657) 为 CoreDevice 的 URL 参数提供参考，[DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) 提供 Apple 开发者镜像的下载镜像，[inspect-webkit](https://github.com/EvanBacon/inspect-webkit) 提供模拟器 Web Inspector 传输参考，以及 [Appium WebDriverAgent](https://github.com/appium/appium-ios/tree/main/packages/webdriveragent) 提供 XCTest 多屏幕手势参考。
+
+源码采用 [Apache-2.0](LICENSE) 许可证。
