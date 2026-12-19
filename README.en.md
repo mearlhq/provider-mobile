@@ -1,43 +1,86 @@
-# Mobile Provider
+<div align="center">
 
-[![Mearl GitHub Stars](https://img.shields.io/github/stars/mearlhq/mearl?style=social&label=Mearl)](https://github.com/mearlhq/mearl)
-[![npm](https://img.shields.io/npm/v/@mearl/provider-mobile?color=2563eb)](https://www.npmjs.com/package/@mearl/provider-mobile)
-[![npm downloads](https://img.shields.io/npm/dm/@mearl/provider-mobile?color=2563eb)](https://www.npmjs.com/package/@mearl/provider-mobile)
-[![CI](https://github.com/mearlhq/provider-mobile/actions/workflows/ci.yml/badge.svg)](https://github.com/mearlhq/provider-mobile/actions/workflows/ci.yml)
-[![License](https://img.shields.io/github/license/mearlhq/provider-mobile?color=64748b)](LICENSE)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://img.alicdn.com/imgextra/i2/O1CN015ikiIKuEsCL2R3g7_!!6000000005216-49-tps-1200-471.webp" />
+  <img src="https://img.alicdn.com/imgextra/i3/O1CN01SgEpgZAO8jB2R3g7_!!6000000006918-49-tps-1200-471.webp" width="460" alt="Mearl Mobile Provider" />
+</picture>
 
-[简体中文](README.md) · [English](README.en.md) · [Mearl](https://github.com/mearlhq/mearl/blob/main/README.en.md) · [Installation](https://mearlhq.github.io/mearl/en/installation.html)
+<h1>Mearl Mobile Provider</h1>
 
-Official mobile provider for [Mearl](https://github.com/mearlhq/mearl) to control native Android and iOS apps, and debug Android Chrome, iOS Safari, and inspectable App WebViews. Web pages keep the phone's existing signed-in state, and `detach` leaves the app, browser, and tabs open.
+<p><strong>Let AI agents control and debug real Android &amp; iOS devices and simulators.</strong></p>
 
-> **Hardware verification**: USB and Wi-Fi attachment, Web Inspector, native iOS 27.3 UI (screenshots, accessibility snapshots, touch authorization), page interactions, debug tabs, cookies, mocks, iframe/shadow DOM snapshots, and file uploads in Safari have been verified on a physical iPhone; native Android UI has been verified on Android 16 over USB and direct Node.js Wi-Fi ADB (without external `adb`) as well as Android 12 over TCP ADB, and Android Chromium debugging and Android App WebViews have been verified on Android 12 over TCP ADB. Android Chrome downloads still need physical-device verification.
+<p>
+  <a href="https://github.com/mearlhq/mearl"><img src="https://img.shields.io/github/stars/mearlhq/mearl?style=social&label=Mearl" alt="Mearl GitHub Stars" /></a>
+  <a href="https://www.npmjs.com/package/@mearl/provider-mobile"><img src="https://img.shields.io/npm/v/@mearl/provider-mobile?color=2563eb" alt="npm version" /></a>
+  <a href="https://www.npmjs.com/package/@mearl/provider-mobile"><img src="https://img.shields.io/npm/dm/@mearl/provider-mobile?color=2563eb" alt="npm downloads" /></a>
+  <a href="https://github.com/mearlhq/provider-mobile/actions/workflows/ci.yml"><img src="https://github.com/mearlhq/provider-mobile/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/mearlhq/provider-mobile?color=64748b" alt="Apache-2.0 License" /></a>
+</p>
 
-## Installation and setup
+<p>
+  <a href="README.md">简体中文</a> ·
+  <b>English</b> ·
+  <a href="https://github.com/mearlhq/mearl/blob/main/README.en.md">Mearl</a> ·
+  <a href="https://mearlhq.github.io/mearl/en/installation.html">Installation</a>
+</p>
 
-Requires **Mearl ≥ 3.5.0**. Install from npm:
+</div>
+
+Official mobile provider for [Mearl](https://github.com/mearlhq/mearl):
+
+- **Nothing to install on the phone**: No companion APK, WebDriverAgent, or browser extension required. Web sessions keep existing signed-in state, and `detach` leaves apps and tabs as they are.
+- **USB & Wi-Fi ready**: iPhone enables Wi-Fi debugging on the first USB attach so you can unplug and work over LAN; Android supports USB and built-in Wi-Fi ADB out of the box.
+- **Native, web, and live screen in one flow**: Same Mearl commands across Android/iOS native UI, Safari/Chrome, and App WebViews, with a live screen view in Codex, Antigravity, or your browser.
+
+## Quick start
+
+### 1. Install
+
+Requires [Mearl](https://github.com/mearlhq/mearl) ≥ 3.5.0:
 
 ```sh
 npx @mearl/setup provider install @mearl/provider-mobile
 ```
 
-Prepare platform tools:
+### 2. Hand it to your agent
 
-- **Android**: USB connections require [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (override path with `MEARL_ANDROID_ADB`) and USB debugging enabled. For wireless debugging, either pass `<ip:port>` (e.g. `192.168.1.20:5555`) directly as `deviceId` or set `MEARL_ANDROID_WIFI_DEVICES` to use the built-in Node.js ADB-over-TCP client (**no external `adb` required**, avoiding macOS `adb` Local Network blocks), or pair/connect via `adb pair` / `adb connect`.
-- **Physical iOS**: Connect over USB, trust the computer, keep unlocked, and enable Settings → Apps → Safari → Advanced → Web Inspector (macOS uses system usbmuxd; Linux needs a running usbmuxd). On the first USB attach, Mearl automatically enables `EnableWifiConnections` so subsequent web and iOS 27+ native sessions can run over Wi-Fi; if your network blocks mDNS broadcasts, pass the iPhone IP directly as `deviceId` or set `MEARL_IOS_WIFI_DEVICES`. Native control requires iOS 27+ and Developer Mode.
-- **iOS Simulator (macOS)**: Complete Xcode first-run setup and install an iOS Simulator runtime (listed as `Simulator`). `launch` can boot a shut-down simulator (allow `--timeout 120` in CLI); native snapshots and trusted input use Xcode XCTest (requires iOS 17+ simulator; the Runner builds on first use and caches in `~/Library/Caches/mearl/ios-simulator`, allow `--timeout 90`). Native and web connections to one simulator share the test process until the last connection detaches.
+Connect your phone over USB or local Wi-Fi and ask **Claude Code, Codex, Antigravity, WorkBuddy**, or any Mearl-connected agent. It uses `mearl mobile --help` to discover devices and guide any missing permission:
 
-## Usage
+- "Use Mearl to check my connected phone, reload the current Safari tab, and capture any failing API requests."
+- "Open Settings on my phone with Mearl and take a screenshot."
+- "Open the live preview for my phone so I can watch and interact with it."
+- "Mock the feed API to return an empty list on my phone and verify the empty state."
 
-- **Browser Manager**: Open **Browser Manager → New → Mobile** and pick Android Chrome, iOS Safari, an App WebView, or a native interface (auto-selected when one device is ready); click **Copy browser access address** on a connected instance to open its on-demand localhost live screen in a browser, and choose **Detach** when finished.
-- **Embedded live screen in Codex & Antigravity (MCP App)**: Ships a lightweight MCP App server (1 model-visible tool `mobile_screen` + 2 app-only UI tools) with live viewing, refresh, and screenshot copy for all targets, plus direct tap, drag, scroll, and Home/Back controls on native targets:
+In **Codex** and **Antigravity**, ask your agent to open the embedded live screen (supports live preview, screenshots, and direct tap/drag/Home/Back on native targets). You can also open **Browser Manager → New → Mobile** to copy a local live-screen link for your browser.
 
-```sh
-mearl-mobile-screen-mcp install             # Register for both Antigravity and Codex
-mearl-mobile-screen-mcp install codex       # Codex only
-mearl-mobile-screen-mcp install antigravity # Antigravity plugin only
-```
+## Platform capabilities overview
 
-- **CLI and agents**: Run `mearl mobile --help` for usage, discover devices via `browser_list` (use `android` for Android, `android-webview` / `ios-webview` for App WebViews, or `nativeApp: true` for native UI), then call `browser_manage` to get a `browserId` (no browser extension required):
+| Target | Transport | Key capabilities |
+| --- | --- | --- |
+| Android Chrome / WebView | USB / Wi-Fi + CDP | Tabs, snapshots & interactions, screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
+| iOS Safari / WebView | USB / Wi-Fi / Simulator Web Inspector | Snapshots & interactions (plus trusted Mac USB / Wi-Fi touch/keyboard), screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
+| Native Android UI | USB / Wi-Fi | Accessibility `@eN` & coordinate input, scrolling, typing, keys, waits, screenshots, launch with URL |
+| Native iOS UI | Mac USB / Wi-Fi (iOS 27+) / Simulator XCTest | Accessibility `@eN` & coordinate input, scrolling, typing, keys, waits, screenshots, launch with URL |
+
+See [platform capabilities and limits](https://github.com/mearlhq/provider-mobile/blob/main/docs/platforms.en.md) for per-platform edge cases, download environment variables, deep-link launches, and switching between native and web targets.
+
+## Reference & troubleshooting
+
+<details>
+<summary>First-time device setup by platform (Android / physical iOS / iOS Simulator)</summary>
+
+- **Android**:
+  - **Wireless**: Enable Wireless Debugging or a TCP port on the phone, then pass `<ip:port>` (e.g. `192.168.1.20:5555`) as `deviceId` or set `MEARL_ANDROID_WIFI_DEVICES` to connect via the built-in Node.js client (avoids macOS Local Network blocks; standard `adb pair` / `adb connect` also works).
+  - **USB**: Enable USB debugging and install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (override path with `MEARL_ANDROID_ADB`).
+- **Physical iOS**: Connect once over USB, trust the computer, keep unlocked, and enable Settings → Apps → Safari → Advanced → Web Inspector (macOS uses system usbmuxd; Linux needs a running usbmuxd). On first USB attach, Mearl enables `EnableWifiConnections` so subsequent web and iOS 27+ native sessions work over Wi-Fi (if your network blocks mDNS, pass the iPhone IP directly as `deviceId` or set `MEARL_IOS_WIFI_DEVICES`). Native control requires iOS 27+ and Developer Mode.
+- **iOS Simulator (macOS)**: Complete Xcode first-run setup and install an iOS Simulator runtime (listed as `Simulator`). `launch` can boot a shut-down simulator (`--timeout 120`); native snapshots and trusted input use Xcode XCTest (requires iOS 17+ simulator; the Runner builds on first use and caches in `~/Library/Caches/mearl/ios-simulator`, allow `--timeout 90`).
+
+</details>
+
+<details>
+<summary>Manual CLI commands & install from source</summary>
+
+Run `mearl mobile --help` for full usage. Omit `deviceId` when one device is ready, and run `mearl get_capabilities --browser '<browserId>'` to inspect supported actions:
 
 ```sh
 mearl browser_list --local --payload '{"provider":"mobile","launchForm":{"variant":"ios","values":{}}}'
@@ -48,20 +91,7 @@ mearl page_snapshot --browser '<browserId>' --payload '{"tabId":12345,"mode":"in
 mearl browser_manage --browser '<browserId>' --payload '{"operation":"detach"}'
 ```
 
-Omit `deviceId` when one device is ready; pass `discovery.openOperation` as `operation` when present. If `tab_list` is empty, open a webpage on the phone first. Run `mearl get_capabilities --browser '<browserId>'` to inspect supported actions.
-
-## Platform capabilities overview
-
-| Target | Transport | Key capabilities |
-| --- | --- | --- |
-| Android Chrome / WebView | USB / wireless ADB + CDP | Tabs, snapshots & interactions, screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
-| iOS Safari / WebView | USB / Wi-Fi / Simulator Web Inspector | Snapshots & interactions (plus trusted Mac USB / Wi-Fi touch/keyboard), screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
-| Native Android UI | USB / wireless ADB (no helper APK) | Accessibility `@eN` & coordinate input, scrolling, typing, keys, waits, screenshots, launch with URL |
-| Native iOS UI | Mac USB / Wi-Fi (iOS 27+) / Simulator XCTest | Accessibility `@eN` & coordinate input, scrolling, typing, keys, waits, screenshots, launch with URL |
-
-See [platform capabilities and limits](https://github.com/mearlhq/provider-mobile/blob/main/docs/platforms.en.md) for per-platform edge cases, download environment variables (`MEARL_IOS_SAFARI_DOWNLOAD_DIRECTORY` / `MEARL_IOS_SAFARI_DOWNLOAD_PICKER`), native examples, and switching between native and web targets.
-
-## Install from source
+Install from source:
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
@@ -69,6 +99,17 @@ pnpm build
 pnpm pack
 npx @mearl/setup provider install '@mearl/provider-mobile@file:/absolute/path/to/mearl-provider-mobile-<version>.tgz'
 ```
+
+To register the embedded live screen MCP App (`mobile_screen`) manually for Codex or Antigravity, run `mearl-mobile-screen-mcp install`.
+
+</details>
+
+<details>
+<summary>Hardware verification status</summary>
+
+USB and Wi-Fi attachment, Web Inspector, native iOS 27.3 UI (screenshots, accessibility snapshots, touch authorization), page interactions, debug tabs, cookies, mocks, iframe/shadow DOM snapshots, and file uploads in Safari have been verified on a physical iPhone; native Android UI has been verified on Android 16 over USB and built-in Wi-Fi ADB as well as Android 12 over TCP ADB, and Android Chromium debugging and Android App WebViews have been verified on Android 12 over TCP ADB. Android Chrome downloads still need physical-device verification.
+
+</details>
 
 ## Acknowledgments
 
