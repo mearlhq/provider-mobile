@@ -233,9 +233,9 @@ export class NativeTouch {
     }
   }
 
-  private async report(point: Point, size: Size, active: boolean) {
+  private async report(point: Point, size: Size, active: boolean, contactIndex = 1) {
     const bytes = Buffer.alloc(58);
-    bytes.set([9, 1, 5, active ? 0xc2 : 2]);
+    bytes.set([9, contactIndex, 5, active ? 0xc2 : 2]);
     bytes.writeUInt16LE(coordinate(point.x, size.width), 4);
     bytes.writeUInt16LE(coordinate(point.y, size.height), 6);
     bytes[40] = 2;
@@ -248,15 +248,39 @@ export class NativeTouch {
     const frames = from.x === to.x && from.y === to.y ? 1 : Math.max(2, Math.ceil(durationMs / 24));
     let last = from;
     try {
-      await this.report(last, size, true);
+      await this.report(last, size, true, 1);
       for (let frame = 1; frame <= frames; frame++) {
         await delay(durationMs / frames, undefined, { signal });
         if (frames === 1) break;
         const ratio = frame / frames;
         last = { x: from.x + (to.x - from.x) * ratio, y: from.y + (to.y - from.y) * ratio };
-        await this.report(last, size, true);
+        await this.report(last, size, true, 1);
       }
-    } finally { await this.report(last, size, false); }
+    } finally { await this.report(last, size, false, 1); }
+  }
+
+  async multiGesture(paths: Array<{ from: Point; to: Point }>, size: Size, durationMs: number, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const frames = Math.max(2, Math.ceil(durationMs / 24));
+    const current = paths.map(p => ({ ...p.from }));
+    try {
+      for (let idx = 0; idx < current.length; idx++) {
+        await this.report(current[idx], size, true, idx + 1);
+      }
+      for (let frame = 1; frame <= frames; frame++) {
+        await delay(durationMs / frames, undefined, { signal });
+        const ratio = frame / frames;
+        for (let idx = 0; idx < paths.length; idx++) {
+          const { from, to } = paths[idx];
+          current[idx] = { x: from.x + (to.x - from.x) * ratio, y: from.y + (to.y - from.y) * ratio };
+          await this.report(current[idx], size, true, idx + 1);
+        }
+      }
+    } finally {
+      for (let idx = 0; idx < current.length; idx++) {
+        await this.report(current[idx], size, false, idx + 1).catch(() => {});
+      }
+    }
   }
 
   async keyboard(signal: AbortSignal) {

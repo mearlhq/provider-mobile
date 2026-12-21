@@ -4,7 +4,7 @@ import { listConfiguredAndroidWifiDevices } from './android-tcp.js';
 import { listConfiguredWifiDevices, listMuxDevices } from './ios/usb.js';
 import { discoverSimulators } from './ios/simulator.js';
 
-export type Platform = 'android' | 'ios';
+export type Platform = 'android' | 'ios' | 'harmony';
 
 export interface Phone {
   id: string;
@@ -41,6 +41,10 @@ export const phoneHelp: Record<Platform, Message> = {
     en: 'Boot a simulator in Xcode, or connect an iPhone over USB or Wi-Fi and tap Trust. If mDNS is blocked on your network, pass the iPhone IP via deviceId or MEARL_IOS_WIFI_DEVICES.',
     zh: '请在 Xcode 中启动模拟器，或通过 USB / Wi-Fi 连接已信任的 iPhone。若局域网屏蔽了 mDNS 广播，可通过 deviceId 或 MEARL_IOS_WIFI_DEVICES 传入 iPhone IP。',
   },
+  harmony: {
+    en: 'Connect a HarmonyOS device over USB with USB debugging enabled, or connect over TCP with hdc tconn <IP:port>.',
+    zh: '请通过 USB 连接开启调试的 HarmonyOS 设备，或通过 hdc tconn <IP:端口> 建立无线连接。',
+  },
 };
 
 const androidInstallHelp: Message = {
@@ -48,8 +52,39 @@ const androidInstallHelp: Message = {
   zh: '请安装 Android SDK Platform-Tools 并将 adb 加入 PATH，或通过 MEARL_ANDROID_ADB 指定路径。',
 };
 
-export function executable(_platform: 'android'): string {
+const harmonyInstallHelp: Message = {
+  en: 'Install HarmonyOS Command Line Tools (hdc) and add hdc to PATH, or set MEARL_HARMONY_HDC to its path.',
+  zh: '请安装 HarmonyOS 命令行工具并将 hdc 加入 PATH，或通过 MEARL_HARMONY_HDC 指定路径。',
+};
+
+export function executable(platform: 'android' | 'harmony'): string {
+  if (platform === 'harmony') return process.env.MEARL_HARMONY_HDC?.trim() || 'hdc';
   return process.env.MEARL_ANDROID_ADB?.trim() || 'adb';
+}
+
+export function parseHdcTargets(output: string): Phone[] {
+  const lines = output.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const devices: Phone[] = [];
+  for (const line of lines) {
+    if (line === '[Empty]' || /^fail/i.test(line)) continue;
+    const fields = line.split(/\s+/);
+    const id = fields[0];
+    if (!id) continue;
+    const transport = (fields[1] ?? '').toUpperCase();
+    const rawState = (fields[2] ?? 'Connected').toLowerCase();
+    const connection: Phone['connection'] = transport === 'TCP' || /:\d+$/.test(id)
+      ? 'wifi'
+      : transport === 'USB'
+        ? 'usb'
+        : 'usb';
+    const status: Phone['status'] = rawState === 'connected'
+      ? 'ready'
+      : rawState === 'unauthorized'
+        ? 'unauthorized'
+        : 'offline';
+    devices.push({ id, name: 'HarmonyOS', connection, status });
+  }
+  return devices;
 }
 
 export function parseAdbDevices(output: string): Phone[] {
@@ -104,6 +139,18 @@ export async function discoverPhones(
       return { platform, devices: [...devices.values()] };
     }
 
+    if (platform === 'harmony') {
+      const output = await run(executable('harmony'), ['list', 'targets', '-v']);
+      const devices = parseHdcTargets(output);
+      await Promise.all(devices.map(async device => {
+        if (device.status !== 'ready') return;
+        const model = await run(executable('harmony'), ['-t', device.id, 'shell', 'param get const.product.model']).catch(() => '');
+        const trimmed = model.trim();
+        if (trimmed && !/fail|error|unknown/i.test(trimmed)) device.name = trimmed;
+      }));
+      return { platform, devices };
+    }
+
     const devices = new Map<string, Phone>();
     const [simulators, mux, configured] = await Promise.allSettled([
       discoverSimulators(),
@@ -123,13 +170,13 @@ export async function discoverPhones(
     }
     return { platform, devices: [...devices.values(), ...local] };
   } catch (error) {
-    const missing = platform === 'android' && (error as NodeJS.ErrnoException).code === 'ENOENT';
+    const missing = (platform === 'android' || platform === 'harmony') && (error as NodeJS.ErrnoException).code === 'ENOENT';
     return {
       platform,
       devices: [],
       problem: {
         code: missing ? 'TOOL_MISSING' : 'DISCOVERY_FAILED',
-        message: missing ? androidInstallHelp : platform === 'ios' ? phoneHelp.ios : {
+        message: missing ? (platform === 'harmony' ? harmonyInstallHelp : androidInstallHelp) : platform === 'ios' ? phoneHelp.ios : {
           en: 'Could not read the device list. Check the connection and authorization, then refresh the device list in Mearl.',
           zh: '未能读取设备列表。请检查设备连接和授权，然后在 Mearl 中刷新设备列表。',
         },

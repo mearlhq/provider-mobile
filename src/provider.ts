@@ -31,6 +31,7 @@ import { launchPhoneBrowser } from './browser-launch.js';
 import { SafariActions, type SafariNativeAccess } from './safari-actions.js';
 import { IosNative, type IosNativeMode } from './ios-native.js';
 import { AndroidNative, type AndroidUrlIntent } from './android-native.js';
+import { HarmonyNative } from './harmony-native.js';
 import { discoverNativePhones, nativePhoneHelp } from './ios/device.js';
 import { simctl } from './ios/simulator.js';
 import { parseWifiDeviceSpec, probeWifiIosDevice } from './ios/usb.js';
@@ -177,7 +178,7 @@ interface AttachedPhone {
   disposeSafariNative?: () => Promise<void>;
   webview?: AndroidWebView;
   files?: AdbFiles;
-  native?: IosNative | AndroidNative;
+  native?: IosNative | AndroidNative | HarmonyNative;
   deviceId: string;
   deviceHost?: string;
   deviceName?: string;
@@ -193,6 +194,7 @@ const defaults = {
   discover: discoverPhones,
   discoverNative: discoverNativePhones,
   openAndroidNative: AndroidNative.open,
+  openHarmonyNative: HarmonyNative.open,
   discoverWebViews: discoverAndroidWebViews,
   launchBrowser: launchPhoneBrowser,
   openLink: openDebugLink,
@@ -342,6 +344,7 @@ export class MobileProvider {
         attachOnly, deadline, nativeMode as IosNativeMode | undefined, url as string | undefined, intent);
     }
     if (appId !== undefined || nativeMode !== undefined) throw new Error('Set nativeApp to true to select an App or device screen.');
+    if (platform === 'harmony') throw new Error('HarmonyOS targets require nativeApp: true.');
     if (!attachOnly && webview !== undefined) throw new Error('Use browser_manage attach for an existing App WebView.');
     return this.open(platform as Platform, deviceId as string | undefined, webview as string | undefined, attachOnly, deadline);
   }
@@ -362,7 +365,11 @@ export class MobileProvider {
             ? 'ios-native'
             : variant;
     const selectedVariant = initialForm.variants?.find(entry => entry.id === baseVariant)?.id ?? initialForm.variant!;
-    const platform: Platform = selectedVariant.startsWith('ios') ? 'ios' : 'android';
+    const platform: Platform = selectedVariant.startsWith('ios')
+      ? 'ios'
+      : selectedVariant.startsWith('harmony')
+        ? 'harmony'
+        : 'android';
     const native = selectedVariant.includes('-native');
     const rawTarget = legacyTarget ?? (typeof values.target === 'string' ? values.target : undefined);
     const target = native
@@ -436,7 +443,7 @@ export class MobileProvider {
             ...form.inputSchema.properties,
             appId: {
               type: 'string',
-              title: platform === 'ios' ? 'App Bundle ID' : 'Android package name',
+              title: platform === 'ios' ? 'App Bundle ID' : platform === 'harmony' ? 'HarmonyOS bundle name' : 'Android package name',
               ...(operation === 'attach'
                 ? { description: '留空时接入当前设备屏幕。', locales: { en: { description: 'Leave blank to attach to the device screen.' } } }
                 : {}),
@@ -573,7 +580,7 @@ export class MobileProvider {
       targetKind: isNative ? 'native' : 'web',
       interactive: isNative,
       capabilities: isNative
-        ? { tap: true, drag: true, home: true, back: entry.platform === 'android' }
+        ? { tap: true, drag: true, home: true, back: entry.platform === 'android' || entry.platform === 'harmony' }
         : { tap: false, drag: false, home: false, back: false },
       frameIntervalMs: entry.connectionType === 'simulator' ? 140 : entry.platform === 'android' ? 200 : 220,
       isConnected: () => this.phones.get(browserId) === entry && entry.browser.status === 'connected',
@@ -594,6 +601,8 @@ export class MobileProvider {
             if ('performScreenAction' in entry.native) {
               if (entry.platform === 'android') {
                 await (entry.native as AndroidNative).performScreenAction(action, frameSize, signal);
+              } else if (entry.platform === 'harmony') {
+                await (entry.native as HarmonyNative).performScreenAction(action, frameSize, signal);
               } else {
                 await (entry.native as IosNative).performScreenAction(action, signal);
               }
@@ -607,7 +616,7 @@ export class MobileProvider {
   }
 
   private async resolveDirectWifi(platform: Platform, deviceId: string | undefined, signal: AbortSignal): Promise<Phone | undefined> {
-    if (!deviceId) return undefined;
+    if (!deviceId || platform === 'harmony') return undefined;
     const deadlineSignal = AbortSignal.any([signal, AbortSignal.timeout(4_000)]);
     if (platform === 'android') {
       if (!parseAndroidWifiSpec(deviceId)) return undefined;
@@ -633,7 +642,7 @@ export class MobileProvider {
     let phone = deviceId ? ready.find(candidate => candidate.id === deviceId) : ready[0];
     if (!phone) phone = await this.resolveDirectWifi(platform, deviceId, signal);
     if (!phone && problem) throw new Error(`${problem.code}: ${problem.message.en}`);
-    if (!phone) throw new Error(`DEVICE_NOT_READY: ${platform === 'ios' ? nativePhoneHelp.en : phoneHelp.android.en}`);
+    if (!phone) throw new Error(`DEVICE_NOT_READY: ${platform === 'ios' ? nativePhoneHelp.en : phoneHelp[platform].en}`);
     const targetAppId = mode === 'app' ? appId : undefined;
     const key = createHash('sha256').update(`${phone.id}\0${targetAppId ?? ''}`).digest('hex').slice(0, 20);
     const browserId = `${platform}-native:${key}`;
@@ -645,10 +654,14 @@ export class MobileProvider {
           if (mode === 'app') {
             if (platform === 'android')
               await (previous.native as AndroidNative).bringToForeground(attachOnly, deadline, signal, url, intent);
+            else if (platform === 'harmony')
+              await (previous.native as HarmonyNative).bringToForeground(attachOnly, deadline, signal, url);
             else await (previous.native as IosNative).bringToForeground(attachOnly, deadline, signal, url);
           } else if (!attachOnly) {
             if (platform === 'android')
               await (previous.native as AndroidNative).launchOnScreen(appId, deadline, signal, url, intent);
+            else if (platform === 'harmony')
+              await (previous.native as HarmonyNative).launchOnScreen(appId, deadline, signal, url);
             else await (previous.native as IosNative).launchOnScreen(appId, deadline, signal, url);
           }
           this.invalidateWebTargets(platform, phone.id);
@@ -657,8 +670,11 @@ export class MobileProvider {
       }
       if ([...this.phones.values()].some(entry => entry.deviceId === phone.id && entry.platform === platform && entry.native))
         throw new Error('Detach the existing native target on this phone before connecting another App.');
-      const native = await (platform === 'ios' ? IosNative.open(phone, appId, attachOnly, signal, deadline, mode, url) :
-        this.deps.openAndroidNative(phone, appId, attachOnly, signal, deadline, mode, url, intent));
+      const native = await (platform === 'ios'
+        ? IosNative.open(phone, appId, attachOnly, signal, deadline, mode, url)
+        : platform === 'harmony'
+          ? this.deps.openHarmonyNative(phone, appId, attachOnly, signal, deadline, mode, url)
+          : this.deps.openAndroidNative(phone, appId, attachOnly, signal, deadline, mode, url, intent));
       if (signal.aborted) { await native.dispose(); signal.throwIfAborted(); }
       if (appId && !attachOnly) this.invalidateWebTargets(platform, phone.id);
       const actions = native.actions;

@@ -10,13 +10,17 @@ import type { ProviderAction, ProviderActionContext } from '@mearl/provider';
 import { runAndroidTcpCommand } from './android-tcp.js';
 import { executable, type Phone } from './devices.js';
 import { nativeNumber, nativePng, waitForNative } from './native-actions.js';
+import {
+  buildOcrGroupNode, dedupeOcrBoxes, defaultOcrRunner, shouldRunNativeOcr,
+  type OcrBox, type OcrMode, type OcrRect, type OcrRunner,
+} from './native-ocr.js';
 import { parseImageDimensions, type CapturedScreenImage, type ScreenActionRequest } from './screen-server.js';
 
 const exec = promisify(execFile);
 const tabId = 1;
 const actions = [
   'browser_release', 'tab_list', 'page_snapshot', 'page_screenshot', 'page_click', 'page_drag',
-  'page_scroll', 'page_press', 'page_type', 'page_wait', 'run_actions',
+  'page_scroll', 'page_press', 'page_type', 'page_wait', 'get_logs', 'run_actions',
 ] satisfies ProviderAction[];
 const packageName = /^[a-zA-Z_][\w]*(\.[a-zA-Z_][\w]*)+$/;
 const activityName = /^(\.[\w.$]+|[\w.]+)$/;
@@ -176,6 +180,8 @@ const keyCodes: Record<string, number> = {
   enter: 66, return: 66, escape: 111, esc: 111, back: 4, backspace: 67, delete: 112, tab: 61,
   space: 62, ' ': 62, arrowup: 19, arrowdown: 20, arrowleft: 21, arrowright: 22,
   home: 122, end: 123, pageup: 92, pagedown: 93,
+  systemhome: 3, recents: 187, app_switch: 187, volumeup: 24, volumedown: 25, power: 26,
+  menu: 82, notifications: 83, notification: 83,
 };
 function keyCode(raw: unknown) {
   if (typeof raw !== 'string') return;
@@ -193,6 +199,7 @@ function checkOptions(action: string, data: Record<string, unknown>, fields: str
 
 export class AndroidNative {
   private readonly refs = new Map<string, Node>();
+  private readonly ocrRefs = new Map<string, OcrBox>();
   private sequence = 0;
   private ownerPid?: string;
   private screenshotSize?: { width: number; height: number };
@@ -201,11 +208,12 @@ export class AndroidNative {
 
   private constructor(
     readonly phone: Phone, readonly appId: string | undefined, private readonly call: Adb,
+    private readonly runOcr: OcrRunner = defaultOcrRunner,
   ) {}
 
   static async open(phone: Phone, appId: string | undefined, attachOnly: boolean,
     signal: AbortSignal, deadline?: number, mode: NativeMode = appId ? 'app' : 'screen',
-    url?: string, intentOrRun?: AndroidUrlIntent | Adb, run?: Adb) {
+    url?: string, intentOrRun?: AndroidUrlIntent | Adb, run?: Adb, ocrRunner?: OcrRunner) {
     if (mode === 'app' && !appId) throw new PageActionPreconditionError('Supply an Android application package for App mode.');
     if (appId && !packageName.test(appId)) throw new PageActionPreconditionError('Supply an Android package name such as com.example.app.');
     if (appId && mode === 'screen' && attachOnly)
@@ -220,7 +228,7 @@ export class AndroidNative {
       : (async (args, abort) => (await exec(executable('android'), ['-s', phone.id, ...args], {
         signal: abort, maxBuffer: 48 * 1024 * 1024, windowsHide: true, encoding: 'buffer',
       })).stdout));
-    const target = new AndroidNative(phone, mode === 'app' ? appId : undefined, adb);
+    const target = new AndroidNative(phone, mode === 'app' ? appId : undefined, adb, ocrRunner);
     const limited = target.limit(deadline, signal);
     if (appId && !attachOnly) await target.launch(appId, limited, mode === 'app', url, urlIntent);
     await target.assertForeground(limited);
@@ -322,7 +330,7 @@ export class AndroidNative {
       throw new PageActionDispatchUncertainError('The Android App still has a process after stop.');
   }
   async alive() { return (await this.call(['get-state'], AbortSignal.timeout(2500))).toString().trim() === 'device'; }
-  invalidate() { this.refs.clear(); this.screenshotSize = undefined; }
+  invalidate() { this.refs.clear(); this.ocrRefs.clear(); this.screenshotSize = undefined; }
   async dispose() { this.invalidate(); }
 
   async captureScreen(signal: AbortSignal): Promise<CapturedScreenImage> {
@@ -401,7 +409,16 @@ export class AndroidNative {
     return { ...current, rect: current.rect };
   }
   private targetPoint(value: unknown, tree: Tree, foreground: string, viewport: Rect) {
-    if (typeof value === 'string') return center(this.referenced(value, tree, foreground).rect);
+    if (typeof value === 'string') {
+      const ocr = this.ocrRefs.get(value);
+      if (ocr) {
+        return {
+          x: Math.max(0, Math.min(viewport.right - 1, Math.round(ocr.cx * viewport.right))),
+          y: Math.max(0, Math.min(viewport.bottom - 1, Math.round(ocr.cy * viewport.bottom))),
+        };
+      }
+      return center(this.referenced(value, tree, foreground).rect);
+    }
     if (!value || typeof value !== 'object' || !('x' in value) || !('y' in value) ||
         typeof value.x !== 'number' || typeof value.y !== 'number' || !Number.isFinite(value.x) || !Number.isFinite(value.y))
       throw new PageActionPreconditionError('Supply an Android screen point or a current @eN.');
@@ -420,20 +437,113 @@ export class AndroidNative {
       throw new PageActionDispatchUncertainError('Android did not confirm input. Check the current screen before retrying.', { cause: error });
     }
   }
+
+  private async multiTouchSendEvent(
+    paths: Array<{ from: Point; to: Point }>,
+    viewport: Rect,
+    durationMs: number,
+    foreground: string,
+    signal: AbortSignal,
+  ) {
+    if (await this.assertForeground(signal) !== foreground)
+      throw new PageActionPreconditionError('The Android foreground window changed before the multi-touch gesture.');
+    const dump = await this.shell('getevent -lp', signal).catch(() => '');
+    let devicePath: string | undefined;
+    let maxX = viewport.right;
+    let maxY = viewport.bottom;
+    let currentDev: string | undefined;
+    let hasX = false;
+    let hasY = false;
+    let devMaxX = 0;
+    let devMaxY = 0;
+    for (const line of dump.split(/\r?\n/)) {
+      const devMatch = /^add device \d+:\s+(\/dev\/input\/event\d+)/.exec(line);
+      if (devMatch) {
+        if (currentDev && hasX && hasY) {
+          devicePath = currentDev; maxX = devMaxX || viewport.right; maxY = devMaxY || viewport.bottom; break;
+        }
+        currentDev = devMatch[1]; hasX = false; hasY = false; devMaxX = 0; devMaxY = 0;
+        continue;
+      }
+      if (/ABS_MT_POSITION_X|0035/.test(line)) {
+        hasX = true;
+        const m = /max\s+(\d+)/.exec(line);
+        if (m) devMaxX = Number(m[1]);
+      } else if (/ABS_MT_POSITION_Y|0036/.test(line)) {
+        hasY = true;
+        const m = /max\s+(\d+)/.exec(line);
+        if (m) devMaxY = Number(m[1]);
+      }
+    }
+    if (!devicePath && currentDev && hasX && hasY) {
+      devicePath = currentDev; maxX = devMaxX || viewport.right; maxY = devMaxY || viewport.bottom;
+    }
+    if (!devicePath) {
+      throw new PageActionPreconditionError('Could not locate a multi-touch Android input device via getevent -lp.');
+    }
+    const scaleX = (x: number) => Math.max(0, Math.min(maxX, Math.round((x / Math.max(1, viewport.right)) * maxX)));
+    const scaleY = (y: number) => Math.max(0, Math.min(maxY, Math.round((y / Math.max(1, viewport.bottom)) * maxY)));
+    const steps = Math.max(4, Math.min(20, Math.round(durationMs / 40)));
+    const stepSleep = (durationMs / 1000 / steps).toFixed(3);
+    const cmds: string[] = [];
+    const emit = (type: number, code: number, value: number) => cmds.push(`sendevent ${devicePath} ${type} ${code} ${value}`);
+    // Down for all fingers
+    for (let i = 0; i < paths.length; i++) {
+      emit(3, 47, i); // ABS_MT_SLOT
+      emit(3, 57, i + 1); // ABS_MT_TRACKING_ID
+      emit(3, 53, scaleX(paths[i].from.x));
+      emit(3, 54, scaleY(paths[i].from.y));
+    }
+    emit(1, 330, 1); // BTN_TOUCH down
+    emit(0, 0, 0); // SYN_REPORT
+    // Move steps
+    for (let step = 1; step <= steps; step++) {
+      cmds.push(`sleep ${stepSleep}`);
+      const ratio = step / steps;
+      for (let i = 0; i < paths.length; i++) {
+        const x = paths[i].from.x + (paths[i].to.x - paths[i].from.x) * ratio;
+        const y = paths[i].from.y + (paths[i].to.y - paths[i].from.y) * ratio;
+        emit(3, 47, i);
+        emit(3, 53, scaleX(x));
+        emit(3, 54, scaleY(y));
+      }
+      emit(0, 0, 0);
+    }
+    // Up for all fingers
+    for (let i = 0; i < paths.length; i++) {
+      emit(3, 47, i);
+      emit(3, 57, -1); // release tracking ID
+    }
+    emit(1, 330, 0); // BTN_TOUCH up
+    emit(0, 0, 0);
+    this.invalidate();
+    const output = await this.shell(cmds.join('; '), signal);
+    if (/permission denied|cannot open/i.test(output)) {
+      throw new PageActionPreconditionError('This Android device does not permit shell sendevent multi-touch injection.');
+    }
+  }
   private async snapshot(data: Record<string, unknown>, signal: AbortSignal) {
     const tree = await this.tree(signal);
     const maxNodes = nativeNumber(data.maxNodes, 'maxNodes', 200, 1000);
     const maxChars = nativeNumber(data.maxChars, 'maxChars', 24_000, 200_000);
     const maxDepth = nativeNumber(data.depth, 'depth', 15, 40);
+    const ocrMode = (data.ocr ?? 'auto') as OcrMode;
     this.refs.clear();
+    this.ocrRefs.clear();
     let count = 0;
+    let textNodes = 0;
     let truncated = false;
+    const axTextRects: OcrRect[] = [];
     const walk = (nodes: Node[], depth: number): SnapshotNodeBase[] => {
       const result: SnapshotNodeBase[] = [];
       for (const node of nodes) {
         if (this.appId && node.packageId !== this.appId) continue;
         if (depth > maxDepth || count >= maxNodes) { truncated = true; break; }
         count++;
+        if (node.name.trim() || node.value?.trim()) {
+          textNodes++;
+          if (node.rect) axTextRects.push(node.rect);
+        }
         const ref = node.rect && node.enabled && node.packageId === tree.foreground ? `@e${++this.sequence}` : undefined;
         if (ref) this.refs.set(ref, node);
         result.push({ ref, role: role(node), name: node.name, value: node.value,
@@ -441,12 +551,45 @@ export class AndroidNative {
       }
       return result;
     };
+    const roots = walk(tree.nodes, 1);
+    const warnings: string[] = [];
+    let ocrCount = 0;
+    if (shouldRunNativeOcr(ocrMode, count, textNodes) && count < maxNodes) {
+      try {
+        const bytes = await this.call(['exec-out', 'screencap', '-p'], signal);
+        const meta = parseImageDimensions(bytes);
+        if (meta && meta.width > 0 && meta.height > 0) {
+          const ocrRes = await this.runOcr(bytes, signal);
+          if (ocrRes.warning && ocrMode === 'always') warnings.push(ocrRes.warning);
+          const deduped = dedupeOcrBoxes(ocrRes.items, meta.width, meta.height, axTextRects);
+          const built = buildOcrGroupNode(deduped, maxNodes - count, () => `@e${++this.sequence}`);
+          if (built.group) {
+            roots.push(built.group);
+            ocrCount = built.refs.size;
+            for (const [ref, box] of built.refs) this.ocrRefs.set(ref, box);
+          }
+          if (built.truncated) truncated = true;
+        }
+      } catch (error) {
+        if (ocrMode === 'always') {
+          warnings.push(`Android OCR fallback failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
     const lines: string[] = [];
-    for (const root of walk(tree.nodes, 1)) formatSnapshotNode(root, 0, lines);
+    for (const root of roots) formatSnapshotNode(root, 0, lines);
     const result = formatSnapshotWithLimits(lines, { maxNodes, maxChars });
     const displayed = new Set(Array.from(result.snapshot.matchAll(/^\s*(@e\d+)\s/gm), match => match[1]));
     for (const ref of this.refs.keys()) if (!displayed.has(ref)) this.refs.delete(ref);
-    return { ...result, truncated: truncated || result.truncated, source: 'ax', mode: 'full' };
+    for (const ref of this.ocrRefs.keys()) if (!displayed.has(ref)) this.ocrRefs.delete(ref);
+    return {
+      ...result,
+      truncated: truncated || result.truncated,
+      source: ocrCount > 0 ? 'ax+ocr' : 'ax',
+      mode: 'full',
+      ...(ocrCount > 0 ? { ocrCount } : {}),
+      ...(warnings.length ? { warnings } : {}),
+    };
   }
   async invoke({ action, data, deadline }: ProviderActionContext): Promise<unknown> {
     if (action === 'browser_release') { this.invalidate(); return { released: true }; }
@@ -457,9 +600,11 @@ export class AndroidNative {
     const signal = this.limit(deadline);
     switch (action) {
       case 'page_snapshot':
-        checkOptions(action, data, ['mode', 'depth', 'maxNodes', 'maxChars']);
+        checkOptions(action, data, ['mode', 'depth', 'maxNodes', 'maxChars', 'ocr']);
         if (data.mode !== undefined && data.mode !== 'full')
           throw new PageActionPreconditionError('Native Android snapshots support mode full.');
+        if (data.ocr !== undefined && data.ocr !== 'auto' && data.ocr !== 'always' && data.ocr !== 'off')
+          throw new PageActionPreconditionError('Native Android snapshots support ocr of auto, always, or off.');
         return this.snapshot(data, signal);
       case 'page_screenshot': {
         checkOptions(action, data, ['format']);
@@ -497,12 +642,52 @@ export class AndroidNative {
           await this.assertForeground(signal), signal);
         return { pressed: true };
       }
+      case 'get_logs': {
+        checkOptions(action, data, ['limit', 'level', 'filter']);
+        const limit = nativeNumber(data.limit, 'limit', 100, 1000);
+        const levelMap: Record<string, string> = {
+          error: '*:E', warn: '*:W', info: '*:I', log: '*:D', all: '*:V',
+        };
+        const level = typeof data.level === 'string' ? data.level.toLowerCase() : 'all';
+        if (!Object.hasOwn(levelMap, level))
+          throw new PageActionPreconditionError('get_logs level must be all, log, info, warn, or error.');
+        const filter = typeof data.filter === 'string' && data.filter ? data.filter.toLowerCase() : undefined;
+        const pid = this.appId ? await this.getPid(this.appId, signal) : undefined;
+        const pidFlag = pid ? `--pid=${pid} ` : '';
+        const fetchLimit = filter ? Math.min(5000, Math.max(limit * 10, 1000)) : limit;
+        const raw = await this.shell(`logcat -d -v time -t ${fetchLimit} ${pidFlag}${levelMap[level]}`, signal);
+        const lines = raw.split(/\r?\n/).filter(line => line.trim() && !line.startsWith('--------- beginning of '));
+        const filtered = filter ? lines.filter(line => line.toLowerCase().includes(filter)) : lines;
+        const logs = filtered.slice(-limit).map(line => {
+          const match = /^(\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+([VDIWEFA])\/([^(]+)\(\s*(\d+)\):\s*(.*)$/.exec(line);
+          if (!match) return { level: 'log', text: line };
+          const [, timestamp, tagLevel, tag, linePid, text] = match;
+          const mapped = tagLevel === 'E' || tagLevel === 'F' || tagLevel === 'A'
+            ? 'error' : tagLevel === 'W' ? 'warn' : tagLevel === 'I' ? 'info' : 'log';
+          return { timestamp, level: mapped, source: tag.trim(), pid: Number(linePid), text };
+        });
+        return { logs, total: logs.length, source: 'logcat' };
+      }
       case 'page_type': {
         checkOptions(action, data, ['selector', 'text', 'clearFirst']);
         const { selector, text, clearFirst } = data;
-        if (typeof text !== 'string' || text.length > 4000 || /[^ -~]|%s/.test(text) ||
+        if (typeof text !== 'string' || text.length > 4000 ||
             (clearFirst !== undefined && typeof clearFirst !== 'boolean'))
-          throw new PageActionPreconditionError('Android ADB text entry supports printable ASCII, excluding the literal %s sequence.');
+          throw new PageActionPreconditionError('Supply text (up to 4000 characters) and optional clearFirst boolean.');
+        const needsUnicodeIme = /[^ -~]|%s/.test(text);
+        let adbKeyboardId: string | undefined;
+        let previousIme: string | undefined;
+        if (needsUnicodeIme) {
+          const imes = await this.shell('ime list -s', signal).catch(() => '');
+          adbKeyboardId = imes.split(/\r?\n/).map(line => line.trim()).find(line =>
+            /adbkeyboard/i.test(line) && line.includes('/'));
+          if (!adbKeyboardId) {
+            throw new PageActionPreconditionError(
+              'Android ADB text entry supports printable ASCII by default. For CJK/Unicode text, install and enable ADBKeyboard (com.android.adbkeyboard/.AdbIME) on the device.',
+            );
+          }
+          previousIme = (await this.shell('settings get secure default_input_method', signal).catch(() => '')).trim() || undefined;
+        }
         const tree = await this.tree(signal);
         const nodes = flatten(tree.nodes);
         const field = selector === ':focus'
@@ -511,6 +696,7 @@ export class AndroidNative {
         if (!field?.enabled || role(field) !== 'textbox' || !field.rect)
           throw new PageActionPreconditionError('Select an editable Android field using @eN or :focus.');
         let sent = false;
+        let switchedIme = false;
         try {
           if (!field.focused) {
             const { x, y } = center(field.rect);
@@ -537,24 +723,39 @@ export class AndroidNative {
             sent = true;
           }
           if (text) {
-            await this.input(`text ${quote(text.replaceAll(' ', '%s'))}`, tree.foreground, signal);
-            sent = true;
-            // On CJK soft keyboards (e.g. Gboard Pinyin), `input text` can stay uncommitted in the IME composing bar.
-            // If the focused field text did not change at all, send Enter once to commit the raw Latin composing buffer.
-            if (sdk !== null) {
-              const after = await this.tree(signal).catch(() => undefined);
-              const afterField = after
-                ? flatten(after.nodes).find(node => node.focused && node.packageId === field.packageId && role(node) === 'textbox')
-                : undefined;
-              if (afterField && afterField.value === beforeValue && !afterField.value?.includes(text)) {
-                await this.input('keyevent 66', tree.foreground, signal);
+            if (adbKeyboardId) {
+              if (previousIme !== adbKeyboardId) {
+                await this.shell(`ime set ${quote(adbKeyboardId)}`, signal);
+                switchedIme = true;
+              }
+              const b64 = Buffer.from(text, 'utf8').toString('base64');
+              this.invalidate();
+              await this.shell(`am broadcast -a ADB_INPUT_B64 --es msg ${quote(b64)}`, signal);
+              sent = true;
+            } else {
+              await this.input(`text ${quote(text.replaceAll(' ', '%s'))}`, tree.foreground, signal);
+              sent = true;
+              // On CJK soft keyboards (e.g. Gboard Pinyin), `input text` can stay uncommitted in the IME composing bar.
+              // If the focused field text did not change at all, send Enter once to commit the raw Latin composing buffer.
+              if (sdk !== null) {
+                const after = await this.tree(signal).catch(() => undefined);
+                const afterField = after
+                  ? flatten(after.nodes).find(node => node.focused && node.packageId === field.packageId && role(node) === 'textbox')
+                  : undefined;
+                if (afterField && afterField.value === beforeValue && !afterField.value?.includes(text)) {
+                  await this.input('keyevent 66', tree.foreground, signal);
+                }
               }
             }
           }
-          return { typed: true, textLength: text.length };
+          return { typed: true, textLength: text.length, ...(adbKeyboardId ? { dispatchMode: 'adb-keyboard' } : {}) };
         } catch (error) {
           if (!sent) throw error;
           throw new PageActionDispatchUncertainError('Android input changed before typing completed. Inspect the focused field.', { cause: error });
+        } finally {
+          if (switchedIme && previousIme) {
+            await this.shell(`ime set ${quote(previousIme)}`, AbortSignal.timeout(2000)).catch(() => {});
+          }
         }
       }
       case 'page_click':
@@ -568,30 +769,68 @@ export class AndroidNative {
           return point;
         };
         if (action === 'page_click') {
-          checkOptions(action, data, ['selector', 'point', 'clickMode']);
+          checkOptions(action, data, ['selector', 'point', 'clickMode', 'longPress', 'durationMs', 'clickCount']);
           if ((data.selector === undefined) === (data.point === undefined) ||
               (data.clickMode !== undefined && !['auto', 'touch'].includes(String(data.clickMode))))
             throw new PageActionPreconditionError('Supply a snapshot ref or a screen point for the Android touch action.');
+          if (data.longPress !== undefined && typeof data.longPress !== 'boolean')
+            throw new PageActionPreconditionError('longPress must be a boolean.');
+          const longPress = data.longPress === true;
+          const clickCount = data.clickCount === undefined ? 1 : nativeNumber(data.clickCount, 'clickCount', 1, 2);
+          if (longPress && clickCount > 1)
+            throw new PageActionPreconditionError('longPress cannot be combined with clickCount > 1.');
           const { x, y } = inputPoint(data.selector ?? data.point);
+          if (longPress) {
+            const duration = nativeNumber(data.durationMs, 'durationMs', 800, 5000);
+            await this.input(`swipe ${x} ${y} ${x} ${y} ${duration}`, tree.foreground, signal);
+            return { clicked: true, longPress: true, durationMs: duration };
+          }
+          if (clickCount === 2) {
+            await this.input(`tap ${x} ${y}`, tree.foreground, signal);
+            await new Promise(resolve => setTimeout(resolve, 60));
+            await this.input(`tap ${x} ${y}`, tree.foreground, signal);
+            return { clicked: true, clickCount: 2 };
+          }
           await this.input(`tap ${x} ${y}`, tree.foreground, signal);
           return { clicked: true };
         }
         if (action === 'page_drag') {
-          checkOptions(action, data, ['from', 'to', 'durationMs', 'dragMode']);
+          checkOptions(action, data, ['from', 'to', 'fingers', 'durationMs', 'dragMode']);
           if (data.dragMode !== undefined && !['auto', 'touch'].includes(String(data.dragMode)))
             throw new PageActionPreconditionError('Android drags use touch.');
-          const from = inputPoint(data.from), to = inputPoint(data.to);
           const duration = nativeNumber(data.durationMs, 'durationMs', 450, 2000);
+          if (data.fingers !== undefined) {
+            if (!Array.isArray(data.fingers) || data.fingers.length < 2 || data.fingers.length > 5)
+              throw new PageActionPreconditionError('Multi-touch page_drag requires fingers with 2 to 5 { from, to } paths.');
+            const paths = data.fingers.map(entry => {
+              if (!entry || typeof entry !== 'object' || !('from' in entry) || !('to' in entry))
+                throw new PageActionPreconditionError('Each fingers entry must include from and to.');
+              return { from: inputPoint(entry.from), to: inputPoint(entry.to) };
+            });
+            await this.multiTouchSendEvent(paths, viewport, duration, tree.foreground, signal);
+            return { dragged: true, fingers: paths.length };
+          }
+          const from = inputPoint(data.from), to = inputPoint(data.to);
           await this.input(`swipe ${from.x} ${from.y} ${to.x} ${to.y} ${duration}`, tree.foreground, signal);
           return { dragged: true };
         }
         checkOptions(action, data, ['direction', 'selector', 'distance']);
-        if (data.direction !== 'up' && data.direction !== 'down')
-          throw new PageActionPreconditionError('Native Android scroll supports up or down.');
+        if (!['up', 'down', 'left', 'right'].includes(String(data.direction)))
+          throw new PageActionPreconditionError('Native Android scroll supports up, down, left, or right.');
         const area = data.selector === undefined ? viewport : this.referenced(data.selector, tree, tree.foreground).rect;
-        const start = { x: center(area).x, y: Math.floor(area.top + (area.bottom - area.top) * (data.direction === 'down' ? 0.8 : 0.2)) };
-        const distance = Math.min(Math.floor((area.bottom - area.top) * 0.6), nativeNumber(data.distance, 'distance', 600, 10_000));
-        const end = { x: start.x, y: start.y + (data.direction === 'down' ? -distance : distance) };
+        const horizontal = data.direction === 'left' || data.direction === 'right';
+        let start: Point;
+        let end: Point;
+        let distance: number;
+        if (horizontal) {
+          start = { x: Math.floor(area.left + (area.right - area.left) * (data.direction === 'right' ? 0.8 : 0.2)), y: center(area).y };
+          distance = Math.min(Math.floor((area.right - area.left) * 0.6), nativeNumber(data.distance, 'distance', 600, 10_000));
+          end = { x: start.x + (data.direction === 'right' ? -distance : distance), y: start.y };
+        } else {
+          start = { x: center(area).x, y: Math.floor(area.top + (area.bottom - area.top) * (data.direction === 'down' ? 0.8 : 0.2)) };
+          distance = Math.min(Math.floor((area.bottom - area.top) * 0.6), nativeNumber(data.distance, 'distance', 600, 10_000));
+          end = { x: start.x, y: start.y + (data.direction === 'down' ? -distance : distance) };
+        }
         if (!distance || !contains(viewport, start) || !contains(viewport, end))
           throw new PageActionPreconditionError('The Android scroll area is outside the viewport.');
         await this.input(`swipe ${start.x} ${start.y} ${end.x} ${end.y} 350`, tree.foreground, signal);

@@ -7,7 +7,7 @@
 
 <h1>Mearl Mobile Provider</h1>
 
-<p><strong>让 AI Agent 直接操作和调试 Android / iOS 真机与模拟器。</strong></p>
+<p><strong>让 AI Agent 直接操作和调试 Android / iOS / HarmonyOS 真机与模拟器。</strong></p>
 
 <p>
   <a href="https://github.com/mearlhq/mearl"><img src="https://img.shields.io/github/stars/mearlhq/mearl?style=social&label=Mearl" alt="Mearl GitHub Stars" /></a>
@@ -59,8 +59,9 @@ npx @mearl/setup provider install @mearl/provider-mobile
 | --- | --- | --- |
 | Android Chrome / WebView | USB / Wi-Fi + CDP | 标签管理、快照与交互、截图、日志/请求/埋点、Cookie、宿主请求、Mock、请求头规则、时区、上传/下载 |
 | iOS Safari / WebView | USB / Wi-Fi / 模拟器 Web Inspector | 快照与交互（含 Mac USB / Wi-Fi 可信触摸/键盘）、截图、日志/请求/埋点、Cookie、宿主请求、Mock、请求头规则、时区、上传/下载 |
-| Android 原生界面 | USB / Wi-Fi | 无障碍树 `@eN` 与坐标交互、滚动、输入、按键、等待、截图、带链接启动 App |
-| iOS 原生界面 | Mac USB / Wi-Fi（iOS 27+） / 模拟器 XCTest | 无障碍树 `@eN` 与坐标交互、滚动、输入、按键、等待、截图、带链接启动 App |
+| Android 原生界面 | USB / Wi-Fi | 无障碍树 + 宿主 OCR `@eN` 与坐标交互（单击/双击/长按）、纵向/横向滚动、输入（含 ADBKeyboard 中文输入）、按键、等待、截图、`logcat` 日志、带链接启动 App |
+| iOS 原生界面 | Mac USB / Wi-Fi（iOS 27+） / 模拟器 XCTest | 无障碍树 + 宿主 OCR `@eN` 与坐标交互（单击/双击/长按）、纵向/横向滚动、输入、按键、等待、截图、`syslog` 日志、带链接启动 App |
+| HarmonyOS 原生界面 | USB / TCP（HDC） | 无障碍树 + 宿主 OCR `@eN` 与坐标交互（单击/双击/长按）、纵向/横向滚动、UTF-8/中文输入、按键、等待、截图、`hilog` 日志、带链接启动 App、实时预览 |
 
 各平台动作边界、上传下载环境变量、带链接启动与目标切换细节见 [平台能力与边界](https://github.com/mearlhq/provider-mobile/blob/main/docs/platforms.md)。
 

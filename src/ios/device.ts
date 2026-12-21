@@ -143,6 +143,50 @@ export class IosDevice {
     return (await this.apps.processes(signal)).filter(process => belongsTo(process, bundleId, directory));
   }
 
+  async readLogs(options: { limit: number; level: string; filter?: string; bundleId?: string }, signal: AbortSignal) {
+    const stream = await this.lockdown.service('com.apple.syslog_relay', signal);
+    const chunks: Buffer[] = [];
+    const windowSignal = AbortSignal.any([signal, AbortSignal.timeout(700)]);
+    try {
+      while (!windowSignal.aborted) {
+        const chunk = stream.readAny
+          ? await stream.readAny(windowSignal).catch(() => undefined)
+          : await stream.read(256, windowSignal).catch(() => undefined);
+        if (!chunk || !chunk.length) break;
+        chunks.push(chunk);
+        if (chunks.reduce((sum, part) => sum + part.length, 0) >= 512 * 1024) break;
+      }
+    } finally {
+      stream.close();
+    }
+    const raw = Buffer.concat(chunks).toString('utf8').replaceAll('\0', '\n');
+    const lines = raw.split(/\r?\n/).filter(line => line.trim());
+    const lowerFilter = options.filter?.toLowerCase();
+    const bundleHint = options.bundleId?.split('.').at(-1)?.toLowerCase();
+    const logs: Array<{ timestamp?: string; level: string; source?: string; pid?: number; text: string }> = [];
+    for (const line of lines) {
+      const lower = line.toLowerCase();
+      if (bundleHint && !lower.includes(bundleHint)) continue;
+      if (lowerFilter && !lower.includes(lowerFilter)) continue;
+      const m = /^([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2})\s+\S+\s+([^(:\[]+?)(?:\(([^)]+)\))?\[(\d+)\]\s*<([^>]+)>:\s*(.*)$/.exec(line);
+      let entry: { timestamp?: string; level: string; source?: string; pid?: number; text: string };
+      if (m) {
+        const [, timestamp, proc, , pid, lvl, text] = m;
+        const l = lvl.toLowerCase();
+        const mapped = l.includes('err') || l.includes('fault') ? 'error' : l.includes('warn') ? 'warn' : l.includes('info') || l.includes('notice') ? 'info' : 'log';
+        entry = { timestamp, level: mapped, source: proc.trim(), pid: Number(pid), text };
+      } else {
+        entry = { level: 'log', text: line };
+      }
+      if (options.level === 'error' && entry.level !== 'error') continue;
+      if (options.level === 'warn' && entry.level !== 'error' && entry.level !== 'warn') continue;
+      if (options.level === 'info' && entry.level === 'log') continue;
+      logs.push(entry);
+    }
+    const sliced = logs.slice(-options.limit);
+    return { logs: sliced, total: sliced.length, source: 'syslog' as const };
+  }
+
   close() {
     this.ax.close();
     this.apps.close();

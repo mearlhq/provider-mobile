@@ -81,7 +81,8 @@
               "type": "string",
               "enum": [
                 "android",
-                "ios"
+                "ios",
+                "harmony"
               ],
               "formHidden": true
             },
@@ -284,6 +285,21 @@
               },
               "values": {
                 "platform": "ios",
+                "nativeApp": true
+              }
+            },
+            {
+              "id": "harmony-native",
+              "title": "HarmonyOS 原生",
+              "description": "通过 HDC 接入 HarmonyOS 设备屏幕，或接入 / 启动指定鸿蒙应用。",
+              "locales": {
+                "en": {
+                  "title": "HarmonyOS Native",
+                  "description": "Control the device screen or attach / launch a specific HarmonyOS App over HDC."
+                }
+              },
+              "values": {
+                "platform": "harmony",
                 "nativeApp": true
               }
             }

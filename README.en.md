@@ -7,7 +7,7 @@
 
 <h1>Mearl Mobile Provider</h1>
 
-<p><strong>Let AI agents control and debug real Android &amp; iOS devices and simulators.</strong></p>
+<p><strong>Let AI agents control and debug real Android, iOS &amp; HarmonyOS devices and simulators.</strong></p>
 
 <p>
   <a href="https://github.com/mearlhq/mearl"><img src="https://img.shields.io/github/stars/mearlhq/mearl?style=social&label=Mearl" alt="Mearl GitHub Stars" /></a>
@@ -59,8 +59,9 @@ In **Codex** and **Antigravity**, ask your agent to open the embedded live scree
 | --- | --- | --- |
 | Android Chrome / WebView | USB / Wi-Fi + CDP | Tabs, snapshots & interactions, screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
 | iOS Safari / WebView | USB / Wi-Fi / Simulator Web Inspector | Snapshots & interactions (plus trusted Mac USB / Wi-Fi touch/keyboard), screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
-| Native Android UI | USB / Wi-Fi | Accessibility `@eN` & coordinate input, scrolling, typing, keys, waits, screenshots, launch with URL |
-| Native iOS UI | Mac USB / Wi-Fi (iOS 27+) / Simulator XCTest | Accessibility `@eN` & coordinate input, scrolling, typing, keys, waits, screenshots, launch with URL |
+| Native Android UI | USB / Wi-Fi | Accessibility + host OCR `@eN` & coordinate input (tap/double-tap/long-press), vertical & horizontal scrolling, typing (plus ADBKeyboard Unicode/CJK), keys, waits, screenshots, `logcat` logs, launch with URL |
+| Native iOS UI | Mac USB / Wi-Fi (iOS 27+) / Simulator XCTest | Accessibility + host OCR `@eN` & coordinate input (tap/double-tap/long-press), vertical & horizontal scrolling, typing, keys, waits, screenshots, `syslog` logs, launch with URL |
+| Native HarmonyOS UI | USB / TCP (HDC) | Accessibility + host OCR `@eN` & coordinate input (tap/double-tap/long-press), vertical & horizontal scrolling, native UTF-8/CJK typing, keys, waits, screenshots, `hilog` logs, launch with URL, live preview |
 
 See [platform capabilities and limits](https://github.com/mearlhq/provider-mobile/blob/main/docs/platforms.en.md) for per-platform edge cases, download environment variables, deep-link launches, and switching between native and web targets.
 

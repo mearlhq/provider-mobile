@@ -226,3 +226,128 @@ it('uses MOVE_END + DEL on Android <= 12 and commits CJK IME composing text when
     'input keyevent 66',
   ]);
 });
+
+it('supports longPress, doubleTap, horizontal scroll, system keys, ADBKeyboard Unicode input, and logcat get_logs', async () => {
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (command === 'dumpsys window displays')
+      return Buffer.from(`  mCurrentFocus=Window{cafebab0 u0 ${appId}/.MainActivity}\n`);
+    if (command === 'wm size') return Buffer.from('Physical size: 1080x2400\n');
+    if (command === 'getprop ro.build.version.sdk') return Buffer.from('34\n');
+    if (command === `pidof ${appId} || true`) return Buffer.from('4321\n');
+    if (command === 'ime list -s') return Buffer.from('com.google.android.inputmethod.latin/.LatinIME\ncom.android.adbkeyboard/.AdbIME\n');
+    if (command === 'settings get secure default_input_method') return Buffer.from('com.google.android.inputmethod.latin/.LatinIME\n');
+    if (command?.startsWith('logcat -d ')) {
+      return Buffer.from(
+        '12-20 23:12:01.001 I/ActivityTaskManager( 4321): Displayed main\n'
+        + '12-20 23:12:02.002 E/AppNet( 4321): request failed\n',
+      );
+    }
+    if (command?.includes('uiautomator dump ')) {
+      return Buffer.from(`<hierarchy rotation="0"><node class="android.widget.EditText" text="" resource-id="id/input" package="${appId}" bounds="[100,200][500,300]" enabled="true" focusable="true" focused="true" clickable="true" scrollable="false" checkable="false" checked="false" password="false"/></hierarchy>`);
+    }
+    return Buffer.alloc(0);
+  });
+  const target = await AndroidNative.open(phone, appId, true, new AbortController().signal, undefined, undefined, undefined, run);
+
+  // Long press
+  await expect(invoke(target, 'page_click', { point: { x: 200, y: 250 }, longPress: true, durationMs: 900 }))
+    .resolves.toEqual({ clicked: true, longPress: true, durationMs: 900 });
+  // Double tap
+  await expect(invoke(target, 'page_click', { point: { x: 200, y: 250 }, clickCount: 2 }))
+    .resolves.toEqual({ clicked: true, clickCount: 2 });
+  // Horizontal scroll
+  await expect(invoke(target, 'page_scroll', { direction: 'right', distance: 500 }))
+    .resolves.toEqual({ scrolled: true, direction: 'right' });
+  // System recents key
+  await expect(invoke(target, 'page_press', { key: 'recents' }))
+    .resolves.toEqual({ pressed: true });
+  // Unicode CJK via ADBKeyboard
+  await expect(invoke(target, 'page_type', { selector: ':focus', text: '飞猪机票' }))
+    .resolves.toEqual({ typed: true, textLength: 4, dispatchMode: 'adb-keyboard' });
+  // Logcat get_logs
+  const logs = await invoke(target, 'get_logs', { level: 'error', filter: 'failed' }) as {
+    logs: Array<{ level: string; source: string; text: string }>; source: string;
+  };
+  expect(logs.source).toBe('logcat');
+  expect(logs.logs).toHaveLength(1);
+  expect(logs.logs[0]).toMatchObject({ level: 'error', source: 'AppNet', text: 'request failed' });
+
+  const cmds = run.mock.calls.map(([args]) => args[1]);
+  expect(cmds).toContain('input swipe 200 250 200 250 900');
+  expect(cmds).toContain('input keyevent 187');
+  expect(cmds.some(cmd => cmd?.includes('am broadcast -a ADB_INPUT_B64 --es msg'))).toBe(true);
+  expect(cmds).toContain("ime set 'com.google.android.inputmethod.latin/.LatinIME'");
+});
+
+it('supplements sparse Android AX trees with host OCR fallback and clicks OCR refs', async () => {
+  // Minimal valid 1080x2400 PNG header (signature + IHDR)
+  const pngHeader = Buffer.alloc(33);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(pngHeader, 0);
+  pngHeader.writeUInt32BE(13, 8);
+  pngHeader.write('IHDR', 12, 'ascii');
+  pngHeader.writeUInt32BE(1080, 16);
+  pngHeader.writeUInt32BE(2400, 20);
+
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (mode === 'exec-out' && command === 'screencap') return pngHeader;
+    if (command === 'dumpsys window displays')
+      return Buffer.from(`  mCurrentFocus=Window{cafebab0 u0 ${appId}/.MainActivity}\n`);
+    if (command === 'wm size') return Buffer.from('Physical size: 1080x2400\n');
+    if (command?.includes('uiautomator dump ')) {
+      return Buffer.from(`<hierarchy rotation="0"><node class="android.view.View" text="" resource-id="" package="${appId}" bounds="[0,0][1080,2400]" enabled="true" focusable="false" focused="false" clickable="false" scrollable="false" checkable="false" checked="false" password="false"/></hierarchy>`);
+    }
+    return Buffer.alloc(0);
+  });
+  const ocrRunner = vi.fn(async () => ({
+    items: [{ text: '开始游戏', cx: 0.5, cy: 0.75 }],
+  }));
+  const target = await AndroidNative.open(
+    phone, appId, true, new AbortController().signal, undefined, 'app', undefined, undefined, run, ocrRunner,
+  );
+  const snap = await invoke(target, 'page_snapshot', { ocr: 'auto' }) as {
+    snapshot: string; source: string; ocrCount?: number;
+  };
+  expect(snap.source).toBe('ax+ocr');
+  expect(snap.ocrCount).toBe(1);
+  expect(snap.snapshot).toContain('[ocr_text "开始游戏"]');
+  const ocrRef = /(@e\d+)\s+\[ocr_text "开始游戏"\]/.exec(snap.snapshot)?.[1];
+  expect(ocrRef).toBeTruthy();
+
+  await expect(invoke(target, 'page_click', { selector: ocrRef })).resolves.toEqual({ clicked: true });
+  const inputs = run.mock.calls.map(([args]) => args[1]).filter(cmd => cmd?.startsWith('input '));
+  expect(inputs).toContain('input tap 540 1800');
+});
+
+it('dispatches multi-touch pinch via sendevent when fingers is passed to page_drag', async () => {
+  const run = vi.fn(async ([mode, command]: string[]) => {
+    if (mode === 'get-state') return Buffer.from('device\n');
+    if (command === 'dumpsys window displays')
+      return Buffer.from(`  mCurrentFocus=Window{cafebab0 u0 ${appId}/.MainActivity}\n`);
+    if (command === 'wm size') return Buffer.from('Physical size: 1080x2400\n');
+    if (command === 'getevent -lp') {
+      return Buffer.from(
+        'add device 1: /dev/input/event2\n'
+        + '  ABS_MT_POSITION_X : value 0, min 0, max 1080\n'
+        + '  ABS_MT_POSITION_Y : value 0, min 0, max 2400\n',
+      );
+    }
+    if (command?.includes('uiautomator dump ')) {
+      return Buffer.from(`<hierarchy rotation="0"><node class="android.view.View" text="Map" resource-id="" package="${appId}" bounds="[0,0][1080,2400]" enabled="true" focusable="false" focused="false" clickable="false" scrollable="false" checkable="false" checked="false" password="false"/></hierarchy>`);
+    }
+    return Buffer.alloc(0);
+  });
+  const target = await AndroidNative.open(phone, appId, true, new AbortController().signal, undefined, 'app', undefined, run);
+  await expect(invoke(target, 'page_drag', {
+    fingers: [
+      { from: { x: 400, y: 1200 }, to: { x: 200, y: 1200 } },
+      { from: { x: 680, y: 1200 }, to: { x: 880, y: 1200 } },
+    ],
+    durationMs: 400,
+  })).resolves.toEqual({ dragged: true, fingers: 2 });
+  const sendCmd = run.mock.calls.map(([args]) => args[1]).find(cmd => cmd?.includes('sendevent /dev/input/event2'));
+  expect(sendCmd).toBeTruthy();
+  expect(sendCmd).toContain('sendevent /dev/input/event2 3 47 0');
+  expect(sendCmd).toContain('sendevent /dev/input/event2 3 47 1');
+});

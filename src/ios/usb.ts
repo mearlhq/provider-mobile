@@ -15,6 +15,7 @@ const wifiDevicesEnv = 'MEARL_IOS_WIFI_DEVICES';
 
 export interface ByteStream {
   read(size: number, signal?: AbortSignal): Promise<Buffer>;
+  readAny?(signal?: AbortSignal): Promise<Buffer>;
   write(data: Buffer): Promise<void>;
   close(): void;
 }
@@ -37,6 +38,26 @@ export class StreamBuffer {
   end(error = new Error('The iOS connection closed.')) {
     this.failure ??= error;
     this.waiter?.();
+  }
+
+  async readAny(signal?: AbortSignal): Promise<Buffer> {
+    while (this.length === 0) {
+      signal?.throwIfAborted();
+      if (this.failure) throw this.failure;
+      if (this.waiter) throw new Error('Concurrent reads on an iOS byte stream.');
+      await new Promise<void>((resolve, reject) => {
+        const finish = () => {
+          this.waiter = undefined;
+          signal?.removeEventListener('abort', abort);
+        };
+        const abort = () => { finish(); reject(signal?.reason); };
+        this.waiter = () => { finish(); resolve(); };
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) abort();
+      });
+    }
+    const available = this.length;
+    return this.read(Math.min(available, 65_536), signal);
   }
 
   async read(size: number, signal?: AbortSignal): Promise<Buffer> {
@@ -105,6 +126,7 @@ export class SocketStream implements ByteStream {
   }
 
   read(size: number, signal?: AbortSignal) { return this.input.read(size, signal); }
+  readAny(signal?: AbortSignal) { return this.input.readAny(signal); }
 
   write(data: Buffer) {
     return new Promise<void>((resolve, reject) => this.socket.write(data, error => error ? reject(error) : resolve()));

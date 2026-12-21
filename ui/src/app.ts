@@ -151,7 +151,7 @@ interface DeviceSummary {
 interface ScreenStatePayload {
   browserId?: string | null;
   title?: string;
-  platform?: 'android' | 'ios';
+  platform?: 'android' | 'ios' | 'harmony';
   connection?: string;
   targetKind?: 'native' | 'web';
   interactive?: boolean;
@@ -409,7 +409,9 @@ function applyPayload(data: ScreenStatePayload | undefined): void {
     ? (data.connection === 'simulator' ? 'iOS Sim' : 'iOS')
     : data.platform === 'android'
       ? 'Android'
-      : '';
+      : data.platform === 'harmony'
+        ? 'HarmonyOS'
+        : '';
   const modeTag = data.targetKind === 'native'
     ? (interactive ? t('modeInteractive') : t('modeNative'))
     : data.targetKind === 'web'

@@ -26,13 +26,15 @@ function fixture() {
   const terminate = vi.fn(async () => {});
   const appProcesses = vi.fn<() => Promise<{ pid: number }[]>>().mockResolvedValue([]);
   const gesture = vi.fn(async () => {});
+  const multiGesture = vi.fn(async () => {});
   const closeMedia = vi.fn(async () => {});
   const commandV = vi.fn(async () => {});
   const closeKeyboard = vi.fn(async () => {});
   const press = vi.fn(async (_usage: number, _modifiers?: number[]) => {});
   const keyboard = vi.fn(async () => ({ commandV, press, close: closeKeyboard }));
-  const touch = vi.fn(async () => ({ gesture, keyboard, close: closeMedia }));
+  const touch = vi.fn(async () => ({ gesture, multiGesture, keyboard, close: closeMedia }));
   const paste = vi.fn(async (_text: string, _signal: AbortSignal, send: () => Promise<void>) => send());
+  const readLogs = vi.fn(async () => ({ logs: [{ level: 'error', source: 'App', text: 'boom' }], total: 1, source: 'syslog' as const }));
   const screenshot = vi.fn(async () => {
     const png = Buffer.alloc(24);
     Buffer.from('89504e470d0a1a0a', 'hex').copy(png);
@@ -43,8 +45,8 @@ function fixture() {
   const close = vi.fn();
   const locked = vi.fn(async () => false);
   vi.spyOn(IosDevice, 'open').mockResolvedValue({ ax: { snapshot, close: vi.fn() }, apps: { launch, terminate, screenshot },
-    appProcesses, touch, paste, close, locked, canScreenshot: true, canType: true } as unknown as IosDevice);
-  return { screen, snapshot, launch, terminate, appProcesses, gesture, closeMedia, locked, commandV, press, closeKeyboard, paste };
+    appProcesses, touch, paste, readLogs, close, locked, canScreenshot: true, canType: true } as unknown as IosDevice);
+  return { screen, snapshot, launch, terminate, appProcesses, gesture, multiGesture, touch, closeMedia, locked, commandV, press, closeKeyboard, paste, readLogs };
 }
 
 const signal = () => new AbortController().signal;
@@ -406,5 +408,55 @@ it('closes cached live screen touch and cleans up keyboard when initial snapshot
     expect(closeMedia).toHaveBeenCalledTimes(2);
     expect(closeMedia.mock.invocationCallOrder[0]!).toBeLessThan(closeKeyboard.mock.invocationCallOrder[0]!);
     expect(closeKeyboard.mock.invocationCallOrder[0]!).toBeLessThan(closeMedia.mock.invocationCallOrder[1]!);
+  } finally { await target.dispose(); }
+});
+
+it('supports longPress, single-session doubleTap (ref and point), horizontal scroll, multi-touch fingers, and get_logs', async () => {
+  const { screen, gesture, multiGesture, touch, readLogs } = fixture();
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    // 1. Long press on @eN
+    const snap = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    const ref = snap.snapshot.match(/(@e\d+) \[button "Show options"\]/)?.[1];
+    expect(ref).toBeDefined();
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector: ref, longPress: true, durationMs: 900 } }))
+      .resolves.toEqual({ clicked: true, longPress: true, durationMs: 900 });
+    expect(gesture).toHaveBeenLastCalledWith({ x: 17, y: 22 }, { x: 17, y: 22 }, screen, 900, expect.any(AbortSignal));
+
+    // 2. Double-tap on screenshot point inside a SINGLE touch session (no screenshotSize wipe mid-tap)
+    await target.invoke({ browserId: 'ios-native', action: 'page_screenshot', data: { tabId: 1 } });
+    gesture.mockClear();
+    touch.mockClear();
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, point: { x: 603, y: 1311 }, clickCount: 2 } }))
+      .resolves.toEqual({ clicked: true, clickCount: 2 });
+    expect(touch).toHaveBeenCalledOnce();
+    expect(gesture).toHaveBeenCalledTimes(2);
+    expect(gesture).toHaveBeenNthCalledWith(1, { x: 201, y: 437 }, { x: 201, y: 437 }, screen, 55, expect.any(AbortSignal));
+    expect(gesture).toHaveBeenNthCalledWith(2, { x: 201, y: 437 }, { x: 201, y: 437 }, screen, 55, expect.any(AbortSignal));
+
+    // 3. Horizontal scroll
+    gesture.mockClear();
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_scroll', data: { tabId: 1, direction: 'right' } }))
+      .resolves.toEqual({ scrolled: true, direction: 'right' });
+    expect(gesture).toHaveBeenCalledOnce();
+
+    // 4. Multi-touch pinch via fingers
+    await expect(target.invoke({
+      browserId: 'ios-native', action: 'page_drag',
+      data: {
+        tabId: 1,
+        fingers: [
+          { from: { x: 150, y: 400 }, to: { x: 80, y: 400 } },
+          { from: { x: 250, y: 400 }, to: { x: 320, y: 400 } },
+        ],
+        durationMs: 400,
+      },
+    })).resolves.toEqual({ dragged: true, fingers: 2 });
+    expect(multiGesture).toHaveBeenCalledOnce();
+
+    // 5. Native get_logs (syslog)
+    const logs = await target.invoke({ browserId: 'ios-native', action: 'get_logs', data: { tabId: 1, level: 'error' } });
+    expect(readLogs).toHaveBeenCalledWith({ limit: 100, level: 'error', filter: undefined, bundleId: undefined }, expect.any(AbortSignal));
+    expect(logs).toEqual({ logs: [{ level: 'error', source: 'App', text: 'boom' }], total: 1, source: 'syslog' });
   } finally { await target.dispose(); }
 });

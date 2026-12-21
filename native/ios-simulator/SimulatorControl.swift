@@ -19,12 +19,18 @@ private struct Control: Decodable {
     let identifier: String?
 }
 
+private struct FingerPath: Decodable {
+    let from: Point
+    let to: Point
+}
+
 private struct Command: Decodable {
     let id: Int
     let action: String
     let apps: [AppProcess]
     let from: Point?
     let to: Point?
+    let fingers: [FingerPath]?
     let duration: Double?
     let key: Int?
     let modifiers: UInt?
@@ -147,6 +153,34 @@ final class SimulatorControl: XCTestCase {
                 .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height } ?? app.windows.firstMatch
             if from.y > to.y { surface.swipeUp() }
             else { surface.swipeDown() }
+        case "multiGesture":
+            guard let fingers = command.fingers, fingers.count >= 2 else {
+                throw ControlError("Missing multi-touch finger paths.")
+            }
+            let appFrame = viewportFrame(try app.snapshot())
+            let window = app.windows.allElementsBoundByIndex.min {
+                frameDistance($0.frame, appFrame) < frameDistance($1.frame, appFrame)
+            } ?? app.windows.firstMatch
+            let windowFrame = window.frame
+            let duration = max(0.05, (command.duration ?? 600) / 1000)
+            guard windowFrame.width > 0, windowFrame.height > 0 else { throw ControlError("No visible Simulator window.") }
+            func screenPoint(_ point: Point) -> CGPoint {
+                window.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: point.x + appFrame.minX - windowFrame.minX,
+                                         dy: point.y + appFrame.minY - windowFrame.minY))
+                    .screenPoint
+            }
+            let screen = activeScreen(appFrame)
+            let fromValues = fingers.map { NSValue(cgPoint: screenPoint($0.from)) }
+            let toValues = fingers.map { NSValue(cgPoint: screenPoint($0.to)) }
+            let ok: Bool = try await withCheckedThrowingContinuation { continuation in
+                let supported = MearlSendSimulatorMultiTouch(XCUIDevice.shared, app, screen, fromValues, toValues, duration) { success, error in
+                    if success { continuation.resume(returning: true) }
+                    else { continuation.resume(throwing: error ?? ControlError("XCTest did not deliver the multi-touch gesture.")) }
+                }
+                if !supported { continuation.resume(returning: false) }
+            }
+            if !ok { throw ControlError("This Xcode XCTest runtime does not support multi-touch synthesis.") }
         case "gesture":
             guard let from = command.from, let to = command.to else { throw ControlError("Missing touch coordinates.") }
             let appFrame = viewportFrame(try app.snapshot())

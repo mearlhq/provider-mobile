@@ -59,6 +59,33 @@ export class IosSimulatorDevice {
     return (await this.processes(signal)).filter(process => process.bundleId === bundleId);
   }
 
+  async readLogs(options: { limit: number; level: string; filter?: string; bundleId?: string }, signal: AbortSignal) {
+    const args = ['spawn', this.phone.id, 'log', 'show', '--last', '2m', '--style', 'compact'];
+    if (options.level === 'error') args.push('--predicate', 'messageType == 16 OR messageType == 17');
+    else if (options.level === 'warn') args.push('--predicate', 'messageType >= 16');
+    else if (options.level === 'info') args.push('--info');
+    else args.push('--info', '--debug');
+    const raw = (await simctl(args, signal)).toString('utf8');
+    const lines = raw.split(/\r?\n/).filter(line => line.trim() && !line.startsWith('Filtering the log data') && !line.startsWith('Timestamp'));
+    const lowerFilter = options.filter?.toLowerCase();
+    const bundleHint = options.bundleId?.split('.').at(-1)?.toLowerCase();
+    const matched = lines.filter(line => {
+      const lower = line.toLowerCase();
+      if (bundleHint && !lower.includes(bundleHint)) return false;
+      if (lowerFilter && !lower.includes(lowerFilter)) return false;
+      return true;
+    });
+    const logs = matched.slice(-options.limit).map(line => {
+      const m = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+([A-Za-z]+)\s+([^\[]+)\[(\d+):[^\]]+\]\s*(.*)$/.exec(line);
+      if (!m) return { level: 'log', text: line };
+      const [, timestamp, typeCode, proc, pid, text] = m;
+      const t = typeCode.toLowerCase();
+      const mapped = t.startsWith('e') || t.startsWith('f') ? 'error' : t.startsWith('w') ? 'warn' : t.startsWith('i') ? 'info' : 'log';
+      return { timestamp, level: mapped, source: proc.trim(), pid: Number(pid), text };
+    });
+    return { logs, total: logs.length, source: 'syslog' as const };
+  }
+
   readonly ax = {
     snapshot: async (signal: AbortSignal): Promise<AxScreen> => {
       const { screen } = await this.runner.invoke({ action: 'snapshot', apps: await this.processes(signal) }, signal);
@@ -105,6 +132,10 @@ export class IosSimulatorDevice {
       },
       gesture: async (from: Point, to: Point, _size: Size, duration: number, signal: AbortSignal) => {
         await this.runner.invoke({ action: 'gesture', ...await target(), from, to, duration }, signal);
+        this.tappedField = undefined;
+      },
+      multiGesture: async (fingers: Array<{ from: Point; to: Point }>, _size: Size, duration: number, signal: AbortSignal) => {
+        await this.runner.invoke({ action: 'multiGesture', ...await target(), fingers, duration }, signal);
         this.tappedField = undefined;
       },
       scroll: async (from: Point, to: Point) => {

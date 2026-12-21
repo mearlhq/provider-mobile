@@ -45,7 +45,7 @@ export interface StreamedScreenFrame extends CapturedScreenImage {
 export interface ScreenTargetController {
   readonly browserId: string;
   readonly title: string;
-  readonly platform: 'android' | 'ios';
+  readonly platform: 'android' | 'ios' | 'harmony';
   readonly connection: 'usb' | 'wifi' | 'unknown' | 'simulator';
   readonly targetKind: 'native' | 'web';
   readonly interactive: boolean;
@@ -73,7 +73,7 @@ export interface ScreenFramePayload {
 export interface ScreenPollResponse {
   browserId: string;
   title: string;
-  platform: 'android' | 'ios';
+  platform: 'android' | 'ios' | 'harmony';
   connection: 'usb' | 'wifi' | 'unknown' | 'simulator';
   targetKind: 'native' | 'web';
   interactive: boolean;

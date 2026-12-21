@@ -20,7 +20,7 @@ interface Reply {
 }
 
 interface Command {
-  action: 'snapshot' | 'tap' | 'gesture' | 'scroll' | 'press' | 'type' | 'screenshot';
+  action: 'snapshot' | 'tap' | 'gesture' | 'multiGesture' | 'scroll' | 'press' | 'type' | 'screenshot';
   apps: NativeProcess[];
   expectedPid?: number;
   [key: string]: unknown;

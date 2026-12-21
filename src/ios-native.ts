@@ -8,13 +8,17 @@ import type { Phone } from './devices.js';
 import type { AxNode, AxScreen } from './ios/accessibility.js';
 import type { Point, Size } from './ios/core-device.js';
 import { nativeNumber, nativePng, waitForNative } from './native-actions.js';
+import {
+  buildOcrGroupNode, dedupeOcrBoxes, defaultOcrRunner, shouldRunNativeOcr,
+  type OcrBox, type OcrMode, type OcrRect, type OcrRunner,
+} from './native-ocr.js';
 import { IosDevice } from './ios/device.js';
 import { IosSimulatorDevice } from './ios/simulator-device.js';
 import { bootSimulator, simctl } from './ios/simulator.js';
 import { parseImageDimensions, type CapturedScreenImage, type ScreenActionRequest } from './screen-server.js';
 
 const actions = ['tab_list', 'page_snapshot', 'page_click', 'page_drag', 'page_scroll', 'page_press', 'page_wait',
-  'run_actions', 'browser_release'] satisfies ProviderAction[];
+  'get_logs', 'run_actions', 'browser_release'] satisfies ProviderAction[];
 export type IosNativeMode = 'screen' | 'app';
 
 export type IosHostedInput =
@@ -119,6 +123,7 @@ function appNodes(screen: AxScreen, pid = screen.apps[0]?.pid) {
 
 export class IosNative {
   private readonly refs = new Map<string, AxNode>();
+  private readonly ocrRefs = new Map<string, OcrBox>();
   private sequence = 0;
   private screenshotSize?: Size;
   private ownerPid?: number;
@@ -127,7 +132,8 @@ export class IosNative {
   private screenTouchTimer?: ReturnType<typeof setTimeout>;
 
   private constructor(readonly phone: Phone, readonly appId: string | undefined,
-    private readonly device: IosDevice | IosSimulatorDevice) {}
+    private readonly device: IosDevice | IosSimulatorDevice,
+    private readonly runOcr: OcrRunner = defaultOcrRunner) {}
 
   get title() { return this.appId ?? (this.phone.connection === 'simulator' ? `${this.phone.name} screen` : 'iPhone screen'); }
   get owned() { return this.ownerPid !== undefined; }
@@ -215,6 +221,7 @@ export class IosNative {
 
   invalidate() {
     this.refs.clear();
+    this.ocrRefs.clear();
     this.screenshotSize = undefined;
   }
 
@@ -278,20 +285,28 @@ export class IosNative {
 
   private async snapshot(data: Record<string, unknown>, signal: AbortSignal) {
     this.refs.clear();
+    this.ocrRefs.clear();
     const screen = await this.screen(signal);
-    const { result, refs } = this.renderSnapshot(screen, data, () => `@e${++this.sequence}`, this.appPid);
+    const { result, refs, ocrRefs } = await this.renderSnapshot(screen, data, () => `@e${++this.sequence}`, this.appPid, signal);
     for (const [ref, node] of refs) this.refs.set(ref, node);
+    for (const [ref, box] of ocrRefs) this.ocrRefs.set(ref, box);
     return result;
   }
 
-  private renderSnapshot(screen: AxScreen, data: Record<string, unknown>, nextRef: () => string, appPid?: number) {
+  private async renderSnapshot(
+    screen: AxScreen, data: Record<string, unknown>, nextRef: () => string, appPid?: number, signal?: AbortSignal,
+  ) {
     const refs = new Map<string, AxNode>();
+    const ocrRefs = new Map<string, OcrBox>();
     const maxNodes = integer(data.maxNodes, 200, 1000);
     const maxChars = integer(data.maxChars, 24_000, 200_000);
     const depth = integer(data.depth, 15, 40);
+    const ocrMode = (data.ocr ?? 'auto') as OcrMode;
     const byId = new Map<string, SnapshotNodeBase>();
     const roots: SnapshotNodeBase[] = [];
     let truncated = false;
+    let textNodes = 0;
+    const axTextRects: OcrRect[] = [];
     const depths = new Map<string, number>();
     const foreground = new Set(appNodes(screen).map(node => node.id));
     for (const node of appPid === undefined ? screen.nodes : appNodes(screen, appPid)) {
@@ -299,6 +314,15 @@ export class IosNative {
       const level = node.parent ? (depths.get(node.parent) ?? 0) + 1 : 0;
       depths.set(node.id, level);
       if (level >= depth || byId.size >= maxNodes) { truncated = true; continue; }
+      if (node.label.trim() || node.value?.trim()) {
+        textNodes++;
+        if (node.rect) {
+          axTextRects.push({
+            left: node.rect.x, top: node.rect.y,
+            right: node.rect.x + node.rect.width, bottom: node.rect.y + node.rect.height,
+          });
+        }
+      }
       const ref = visibleCenter(node, screen) && !node.disabled && node.role !== 'application'
         && (node.label || node.role !== 'generic') && foreground.has(node.id) ? nextRef() : undefined;
       if (ref) refs.set(ref, node);
@@ -308,12 +332,48 @@ export class IosNative {
       if (parent) parent.children!.push(rendered);
       else roots.push(rendered);
     }
+    const warnings: string[] = [];
+    let ocrCount = 0;
+    if (signal && this.canScreenshot && shouldRunNativeOcr(ocrMode, byId.size, textNodes) && byId.size < maxNodes) {
+      try {
+        const bytes = await this.device.apps.screenshot(signal);
+        const meta = parseImageDimensions(bytes);
+        if (meta && meta.width > 0 && meta.height > 0) {
+          const ocrRes = await this.runOcr(bytes, signal);
+          if (ocrRes.warning && ocrMode === 'always') warnings.push(ocrRes.warning);
+          const deduped = dedupeOcrBoxes(ocrRes.items, screen.width, screen.height, axTextRects);
+          const built = buildOcrGroupNode(deduped, maxNodes - byId.size, nextRef);
+          if (built.group) {
+            roots.push(built.group);
+            ocrCount = built.refs.size;
+            for (const [ref, box] of built.refs) ocrRefs.set(ref, box);
+          }
+          if (built.truncated) truncated = true;
+        }
+      } catch (error) {
+        if (ocrMode === 'always') {
+          warnings.push(`iOS OCR fallback failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
     const lines: string[] = [];
     for (const root of roots) formatSnapshotNode(root, 0, lines);
     const result = formatSnapshotWithLimits(lines, { maxNodes, maxChars });
     const listed = new Set(Array.from(result.snapshot.matchAll(/^\s*(@e\d+)\s/gm), match => match[1]));
     for (const ref of refs.keys()) if (!listed.has(ref)) refs.delete(ref);
-    return { result: { ...result, truncated: truncated || result.truncated, mode: 'full', source: 'ax' }, refs };
+    for (const ref of ocrRefs.keys()) if (!listed.has(ref)) ocrRefs.delete(ref);
+    return {
+      result: {
+        ...result,
+        truncated: truncated || result.truncated,
+        mode: 'full',
+        source: ocrCount > 0 ? 'ax+ocr' : 'ax',
+        ...(ocrCount > 0 ? { ocrCount } : {}),
+        ...(warnings.length ? { warnings } : {}),
+      },
+      refs,
+      ocrRefs,
+    };
   }
 
   private async foregroundApp(bundleId: string, signal: AbortSignal) {
@@ -352,7 +412,7 @@ export class IosNative {
   }
 
   private async tapReference(reference: AxNode, signal: AbortSignal,
-    foreground = (screen: AxScreen) => screen.apps[0]?.pid, exact = false) {
+    foreground = (screen: AxScreen) => screen.apps[0]?.pid, exact = false, duration = 55, repeat = 1) {
     await this.gesture(signal, screen => {
       const nodes = appNodes(screen, foreground(screen));
       // WebViews may recreate AX objects. Reuse only a uniquely equivalent control.
@@ -363,14 +423,15 @@ export class IosNative {
         this.invalidate();
         throw new PageActionPreconditionError('The referenced iOS control changed or is not tappable. Take a new snapshot.');
       }
-      return { from: point, to: point, target: current };
-    }, 55);
+      return { from: point, to: point, ...(duration <= 100 && repeat === 1 ? { target: current } : {}) };
+    }, duration, undefined, undefined, repeat);
   }
 
   private async gesture(signal: AbortSignal,
     points: (screen: AxScreen) => { from: Point; to: Point; target?: AxNode; scroll?: boolean },
     duration: number, beforeSnapshot?: () => Promise<void>,
-    fallback?: (screenshot: Size | undefined) => { from: Point; to: Point; size: Size } | undefined) {
+    fallback?: (screenshot: Size | undefined) => { from: Point; to: Point; size: Size } | undefined,
+    repeat = 1) {
     await this.closeScreenTouch();
     const cachedScreenshot = this.screenshotSize;
     // Open the audio-only touch session before checking the target. Session
@@ -403,9 +464,12 @@ export class IosNative {
       }
       this.invalidate();
       try {
-        if (target && 'tap' in touch) await touch.tap(target);
-        else if (scroll && 'scroll' in touch) await touch.scroll(from, to);
-        else await touch.gesture(from, to, size, duration, signal);
+        for (let step = 0; step < Math.max(1, repeat); step++) {
+          if (step > 0) await delay(60, undefined, { signal });
+          if (target && 'tap' in touch && repeat === 1) await touch.tap(target);
+          else if (scroll && 'scroll' in touch && repeat === 1) await touch.scroll(from, to);
+          else await touch.gesture(from, to, size, duration, signal);
+        }
         await delay(250, undefined, { signal });
       } catch (error) {
         if (isPageActionPreconditionError(error)) throw error;
@@ -676,9 +740,20 @@ export class IosNative {
     if (data.tabId !== 1) throw new PageActionPreconditionError('Run tab_list to obtain the iOS screen tabId.');
     const signal = withinDeadline(deadline, undefined, action === 'page_wait' ? 300_000 : 15_000);
     if (action === 'page_snapshot') {
-      validate(action, data, ['mode', 'depth', 'maxNodes', 'maxChars']);
+      validate(action, data, ['mode', 'depth', 'maxNodes', 'maxChars', 'ocr']);
       if (data.mode !== undefined && data.mode !== 'full') throw new PageActionPreconditionError('Native iOS snapshots support mode full.');
+      if (data.ocr !== undefined && data.ocr !== 'auto' && data.ocr !== 'always' && data.ocr !== 'off')
+        throw new PageActionPreconditionError('Native iOS snapshots support ocr of auto, always, or off.');
       return this.snapshot(data, signal);
+    }
+    if (action === 'get_logs') {
+      validate(action, data, ['limit', 'level', 'filter']);
+      const limit = nativeNumber(data.limit, 'limit', 100, 1000);
+      const level = typeof data.level === 'string' ? data.level.toLowerCase() : 'all';
+      if (!['all', 'log', 'info', 'warn', 'error'].includes(level))
+        throw new PageActionPreconditionError('get_logs level must be all, log, info, warn, or error.');
+      const filter = typeof data.filter === 'string' && data.filter ? data.filter : undefined;
+      return this.device.readLogs({ limit, level, filter, bundleId: this.appId }, signal);
     }
     if (action === 'page_screenshot') {
       validate(action, data, ['format']);
@@ -727,41 +802,99 @@ export class IosNative {
       });
     }
     if (action === 'page_click') {
-      validate(action, data, ['selector', 'point', 'clickMode']);
+      validate(action, data, ['selector', 'point', 'clickMode', 'longPress', 'durationMs', 'clickCount']);
       if (data.clickMode !== undefined && !['auto', 'touch'].includes(String(data.clickMode)))
         throw new PageActionPreconditionError('Native iOS clicks use touch input.');
+      if (data.longPress !== undefined && typeof data.longPress !== 'boolean')
+        throw new PageActionPreconditionError('longPress must be a boolean.');
+      const longPress = data.longPress === true;
+      const clickCount = data.clickCount === undefined ? 1 : nativeNumber(data.clickCount, 'clickCount', 1, 2);
+      if (longPress && clickCount > 1)
+        throw new PageActionPreconditionError('longPress cannot be combined with clickCount > 1.');
+      const duration = longPress ? nativeNumber(data.durationMs, 'durationMs', 800, 5000) : 55;
       if (typeof data.selector === 'string' && data.point === undefined) {
-        const previous = this.refs.get(data.selector);
-        if (!previous) throw new PageActionPreconditionError('Use a current @eN from page_snapshot.');
-        await this.tapReference(previous, signal);
+        const ocr = this.ocrRefs.get(data.selector);
+        if (ocr) {
+          await this.gesture(signal, screen => {
+            const pt = { x: ocr.cx * screen.width, y: ocr.cy * screen.height };
+            return { from: pt, to: pt };
+          }, duration, undefined, undefined, clickCount);
+        } else {
+          const previous = this.refs.get(data.selector);
+          if (!previous) throw new PageActionPreconditionError('Use a current @eN from page_snapshot.');
+          await this.tapReference(previous, signal, undefined, false, duration, clickCount);
+        }
       } else {
         if (data.selector !== undefined || data.point === undefined)
           throw new PageActionPreconditionError('Supply a snapshot ref or a screen point.');
         await this.gesture(signal,
           screen => this.scalePoints(data.point, data.point, screen, this.screenshotSize),
-          55,
+          duration,
           undefined,
           screenshot => {
             if (!screenshot) return undefined;
             if (!inside(data.point, screenshot))
               throw new PageActionPreconditionError('Supply points inside the current iPhone viewport.');
             return { from: data.point, to: data.point, size: screenshot };
-          });
+          },
+          clickCount);
       }
-      return { clicked: true };
+      return {
+        clicked: true,
+        ...(longPress ? { longPress: true, durationMs: duration } : {}),
+        ...(clickCount === 2 ? { clickCount: 2 } : {}),
+      };
     }
     if (action === 'page_drag') {
-      validate(action, data, ['from', 'to', 'dragMode', 'durationMs']);
+      validate(action, data, ['from', 'to', 'fingers', 'dragMode', 'durationMs']);
       if (data.dragMode !== undefined && !['auto', 'touch'].includes(String(data.dragMode)))
         throw new PageActionPreconditionError('Native iOS drags use touch input.');
       const duration = data.durationMs ?? 600;
       if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 100 || duration > 2000)
         throw new PageActionPreconditionError('Native iOS drag duration must be 100–2000 ms.');
+      if (data.fingers !== undefined) {
+        if (!Array.isArray(data.fingers) || data.fingers.length < 2 || data.fingers.length > 5)
+          throw new PageActionPreconditionError('Multi-touch page_drag requires fingers with 2 to 5 { from, to } paths.');
+        await this.closeScreenTouch();
+        const touch = await this.device.touch(signal).catch(error => {
+          throw new PageActionPreconditionError('Could not prepare the iPhone touch service.', { cause: error });
+        });
+        try {
+          const screen = await this.screen(signal);
+          if (screen.width > screen.height && this.phone.connection !== 'simulator')
+            throw new PageActionPreconditionError('Keep the iPhone in portrait orientation before sending input.');
+          const nodes = appNodes(screen);
+          const resolveEndpoint = (target: unknown) => {
+            if (typeof target !== 'string') return this.scalePoints(target, target, screen, this.screenshotSize).from;
+            const ocr = this.ocrRefs.get(target);
+            if (ocr) return { x: ocr.cx * screen.width, y: ocr.cy * screen.height };
+            const ref = this.refs.get(target);
+            const node = ref && uniqueNode(ref, nodes, sameNode);
+            const point = node && visibleCenter(node, screen);
+            if (!point) throw new PageActionPreconditionError('Use a current visible @eN for the multi-touch endpoint.');
+            return point;
+          };
+          const paths = data.fingers.map(entry => {
+            if (!entry || typeof entry !== 'object' || !('from' in entry) || !('to' in entry))
+              throw new PageActionPreconditionError('Each fingers entry must include from and to.');
+            return { from: resolveEndpoint(entry.from), to: resolveEndpoint(entry.to) };
+          });
+          this.invalidate();
+          await touch.multiGesture(paths, screen, duration, signal);
+          await delay(250, undefined, { signal });
+        } finally {
+          this.device.ax.close();
+          await touch.close();
+        }
+        return { dragged: true, fingers: data.fingers.length };
+      }
       const pointDrag = typeof data.from !== 'string' && typeof data.to !== 'string';
       await this.gesture(signal, screen => {
         const nodes = appNodes(screen);
         const endpoint = (target: unknown) => {
           if (typeof target !== 'string') return this.scalePoints(target, target, screen, this.screenshotSize).from;
+          const ocr = this.ocrRefs.get(target);
+          if (ocr) return { x: ocr.cx * screen.width, y: ocr.cy * screen.height };
           const ref = this.refs.get(target);
           const node = ref && uniqueNode(ref, nodes, sameNode);
           const point = node && visibleCenter(node, screen);
@@ -779,8 +912,9 @@ export class IosNative {
     }
     if (action === 'page_scroll') {
       validate(action, data, ['direction', 'distance', 'selector']);
-      if (data.direction !== 'up' && data.direction !== 'down')
-        throw new PageActionPreconditionError('Native iOS scroll supports direction up or down.');
+      if (!['up', 'down', 'left', 'right'].includes(String(data.direction)))
+        throw new PageActionPreconditionError('Native iOS scroll supports direction up, down, left, or right.');
+      const horizontal = data.direction === 'left' || data.direction === 'right';
       const distance = data.distance === undefined ? undefined : nativeNumber(data.distance, 'distance', 400, 10_000);
       await this.gesture(signal, screen => {
         const ref = typeof data.selector === 'string' ? this.refs.get(data.selector) : undefined;
@@ -788,6 +922,17 @@ export class IosNative {
         if (data.selector !== undefined && !area?.rect)
           throw new PageActionPreconditionError('Use a current @eN inside the foreground scroll area.');
         const rect = area?.rect ?? { x: 0, y: 0, width: screen.width, height: screen.height };
+        if (horizontal) {
+          const x = Math.max(rect.x, 0);
+          const width = Math.min(rect.x + rect.width, screen.width) - x;
+          const y = (Math.max(rect.y, 0) + Math.min(rect.y + rect.height, screen.height)) / 2;
+          const endX = distance === undefined ? x + width * 0.25 : x + Math.max(width * 0.15, width * 0.75 - distance);
+          if (width < 8 || y <= 0 || y >= screen.height)
+            throw new PageActionPreconditionError('The iOS scroll area is outside the viewport.');
+          const left = { x: endX, y };
+          const right = { x: x + width * 0.75, y };
+          return data.direction === 'right' ? { from: right, to: left } : { from: left, to: right };
+        }
         const x = (Math.max(rect.x, 0) + Math.min(rect.x + rect.width, screen.width)) / 2;
         const y = Math.max(rect.y, 0);
         const height = Math.min(rect.y + rect.height, screen.height) - y;
@@ -801,6 +946,13 @@ export class IosNative {
       }, 420, undefined, data.selector === undefined ? screenshot => {
         const size = screenshot ?? (distance === undefined ? { width: 1000, height: 1000 } : undefined);
         if (!size) return undefined;
+        if (horizontal) {
+          const y = size.height / 2;
+          const endX = distance === undefined ? size.width * 0.25 : Math.max(size.width * 0.15, size.width * 0.75 - distance);
+          const left = { x: endX, y };
+          const right = { x: size.width * 0.75, y };
+          return data.direction === 'right' ? { from: right, to: left, size } : { from: left, to: right, size };
+        }
         const x = size.width / 2;
         const end = distance === undefined ? size.height * 0.29 : Math.max(size.height * 0.15, size.height * 0.75 - distance);
         const top = { x, y: end };
