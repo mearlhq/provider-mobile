@@ -58,9 +58,9 @@ npx @mearl/setup provider install @mearl/provider-mobile
 | 目标 | 接入方式 | 核心能力 |
 | --- | --- | --- |
 | Android Chrome / WebView | USB / Wi-Fi + CDP | 标签管理、快照与交互、截图、日志/请求/埋点、Cookie、宿主请求、Mock、请求头规则、时区、上传/下载 |
-| iOS Safari / WebView | USB / Wi-Fi / 模拟器 Web Inspector | 快照与交互（含 Mac USB / Wi-Fi 可信触摸/键盘）、截图、日志/请求/埋点、Cookie、宿主请求、Mock、请求头规则、时区、上传/下载 |
+| iOS Safari / WebView | USB / Wi-Fi / 模拟器 Web Inspector | 快照与交互（含 USB / Wi-Fi 可信触摸/键盘）、截图、日志/请求/埋点、Cookie、宿主请求、Mock、请求头规则、时区、上传/下载 |
 | Android 原生界面 | USB / Wi-Fi | 无障碍树 + 宿主 OCR `@eN` 与坐标交互（单击/双击/长按）、纵向/横向滚动、输入（含 ADBKeyboard 中文输入）、按键、等待、截图、`logcat` 日志、带链接启动 App |
-| iOS 原生界面 | Mac USB / Wi-Fi（iOS 27+） / 模拟器 XCTest | 无障碍树 + 宿主 OCR `@eN` 与坐标交互（单击/双击/长按）、纵向/横向滚动、输入、按键、等待、截图、`syslog` 日志、带链接启动 App |
+| iOS 原生界面 | USB / Wi-Fi（iOS 27+） / macOS 模拟器 XCTest | 无障碍树 + 宿主 OCR `@eN` 与坐标交互（单击/双击/长按）、纵向/横向滚动、输入、按键、等待、截图、`syslog` 日志、带链接启动 App |
 | HarmonyOS 原生界面 | USB / TCP（HDC） | 无障碍树 + 宿主 OCR `@eN` 与坐标交互（单击/双击/长按）、纵向/横向滚动、UTF-8/中文输入、按键、等待、截图、`hilog` 日志、带链接启动 App、实时预览 |
 
 各平台动作边界、上传下载环境变量、带链接启动与目标切换细节见 [平台能力与边界](https://github.com/mearlhq/provider-mobile/blob/main/docs/platforms.md)。
@@ -73,7 +73,7 @@ npx @mearl/setup provider install @mearl/provider-mobile
 - **Android**：
   - **无线连接**：在手机开启无线调试或 TCP 端口后，直接将 `<IP:端口>`（如 `192.168.1.20:5555`）传给 `deviceId` 或配置 `MEARL_ANDROID_WIFI_DEVICES`，走内置纯 Node.js 连接（不受 macOS 本地网络权限拦截，也兼容 `adb pair` / `adb connect`）。
   - **USB 连接**：开启 USB 调试并安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)（自定义路径通过 `MEARL_ANDROID_ADB` 指定）。
-- **iOS 真机**：首次 USB 连接信任电脑、保持解锁，并开启「设置 → App → Safari → 高级 → Web 检查器」（macOS 使用系统 usbmuxd，Linux 需运行 usbmuxd）。首次 USB 接入时会自动开启 `EnableWifiConnections`，之后拔线即可在同局域网 Wi-Fi 使用网页与 iOS 27+ 原生界面（若企业网拦截 mDNS，可直接传 iPhone IP 给 `deviceId` 或配置 `MEARL_IOS_WIFI_DEVICES`）。原生控制需 iOS 27+ 真机与开发者模式。
+- **iOS 真机**：首次在 Mac 上 USB 连接信任电脑、保持解锁，并开启「设置 → App → Safari → 高级 → Web 检查器」（首次 USB 接入时会自动开启 `EnableWifiConnections`）。拔线后在同局域网可无线调试网页与 iOS 27+ 原生界面；若企业网拦截 mDNS，或在 Linux / Windows / 无影云桌面等无 `usbmuxd` 环境下无线直连，将已配对 Mac 上的 `/var/db/lockdown/<UDID>.plist` 复制到目标机器的 `~/.mearl/ios-lockdown/<UDID>.plist`（`chmod 600`，可用 `MEARL_IOS_PAIRING_DIR` 覆盖），再传 `<UDID>@<IP>`（或 `<IP>`）给 `deviceId` 或配置 `MEARL_IOS_WIFI_DEVICES`。原生控制需 iOS 27+ 真机与开发者模式。
 - **iOS 模拟器（macOS）**：完成 Xcode 首次设置并安装 iOS Simulator runtime，设备列表中标注为 `Simulator`。`launch` 可冷启动模拟器（CLI 预留 `--timeout 120`）；原生界面与可信输入使用 Xcode XCTest（需 iOS 17+ 模拟器，首次自动构建 Runner 并缓存于 `~/Library/Caches/mearl/ios-simulator`，预留 `--timeout 90`）。
 
 </details>

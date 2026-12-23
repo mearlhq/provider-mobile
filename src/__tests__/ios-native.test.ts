@@ -69,16 +69,18 @@ it('reveals the Developer Mode switch before asking for a manual enable', async 
   expect(close).toHaveBeenCalledOnce();
 });
 
-it('allows Wi-Fi iPhone connections into native device open flow', async () => {
-  vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
-  const close = vi.fn();
-  vi.spyOn(Lockdown, 'open').mockResolvedValue({
-    value: async () => '26.4',
-    close,
-  } as unknown as Lockdown);
-  const wifiPhone = { id: '0000-1234', name: 'iPhone', connection: 'wifi', status: 'ready', host: '192.0.2.20' } as const;
-  await expect(IosNative.open(wifiPhone, undefined, true, signal())).rejects.toThrow('iOS 27 or later');
-  expect(close).toHaveBeenCalledOnce();
+it('allows Wi-Fi iPhone connections into native device open flow on macOS and non-macOS', async () => {
+  for (const platform of ['darwin', 'linux'] as const) {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
+    const close = vi.fn();
+    vi.spyOn(Lockdown, 'open').mockResolvedValueOnce({
+      value: async () => '26.4',
+      close,
+    } as unknown as Lockdown);
+    const wifiPhone = { id: '0000-1234', name: 'iPhone', connection: 'wifi', status: 'ready', host: '192.0.2.20' } as const;
+    await expect(IosNative.open(wifiPhone, undefined, true, signal())).rejects.toThrow('iOS 27 or later');
+    expect(close).toHaveBeenCalledOnce();
+  }
 });
 
 it('clicks a fresh snapshot ref and quits only the original App process', async () => {

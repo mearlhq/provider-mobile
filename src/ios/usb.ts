@@ -1,5 +1,8 @@
 import { execFile } from 'node:child_process';
+import { readdir, readFile } from 'node:fs/promises';
 import { createConnection, isIP, type Socket } from 'node:net';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { connect as connectTls } from 'node:tls';
 import { once } from 'node:events';
 import { X509Certificate } from 'node:crypto';
@@ -12,6 +15,68 @@ const usbmuxPath = '/var/run/usbmuxd';
 const maxMessage = 16 * 1024 * 1024;
 const lockdownPort = 62078;
 const wifiDevicesEnv = 'MEARL_IOS_WIFI_DEVICES';
+const pairingDirEnv = 'MEARL_IOS_PAIRING_DIR';
+const validPairingId = /^[0-9A-Fa-f-]+$/;
+
+export function iosPairingDir(): string {
+  const override = process.env[pairingDirEnv]?.trim();
+  return override || join(homedir(), '.mearl', 'ios-lockdown');
+}
+
+function isValidPairingRecord(data: PlistRecord): boolean {
+  return typeof data.HostID === 'string' && Boolean(data.HostID)
+    && typeof data.SystemBUID === 'string' && Boolean(data.SystemBUID)
+    && Buffer.isBuffer(data.HostCertificate) && data.HostCertificate.length > 0
+    && Buffer.isBuffer(data.HostPrivateKey) && data.HostPrivateKey.length > 0;
+}
+
+export async function readLocalPairingRecord(id: string): Promise<PlistRecord | undefined> {
+  if (!validPairingId.test(id)) return undefined;
+  const dir = iosPairingDir();
+  const tryRead = async (filename: string): Promise<PlistRecord | undefined> => {
+    try {
+      const raw = await readFile(join(dir, filename));
+      const parsed = record(parsePlist(raw));
+      return isValidPairingRecord(parsed) ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const exact = await tryRead(`${id}.plist`);
+  if (exact) return exact;
+  // On case-sensitive filesystems (e.g. Linux ext4), match macOS uppercase UDID filenames case-insensitively.
+  try {
+    const target = `${id}.plist`.toLowerCase();
+    const match = (await readdir(dir)).find(name => name.toLowerCase() === target);
+    return match ? await tryRead(match) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function listLocalPairingDeviceIds(): Promise<string[]> {
+  let entries: string[];
+  try {
+    entries = await readdir(iosPairingDir());
+  } catch {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const name of entries) {
+    if (!name.endsWith('.plist')) continue;
+    const id = name.slice(0, -'.plist'.length);
+    if (!validPairingId.test(id)) continue;
+    if (await readLocalPairingRecord(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function missingPairingHelp(): string {
+  if (process.platform === 'darwin') {
+    return 'Unlock the iPhone and tap Trust to pair it with this Mac, or place <UDID>.plist in ~/.mearl/ios-lockdown/ (or MEARL_IOS_PAIRING_DIR).';
+  }
+  return 'No iPhone pairing record found. Copy /var/db/lockdown/<UDID>.plist from a paired Mac to ~/.mearl/ios-lockdown/<UDID>.plist (or set MEARL_IOS_PAIRING_DIR), or pair via local usbmuxd.';
+}
 
 export interface ByteStream {
   read(size: number, signal?: AbortSignal): Promise<Buffer>;
@@ -136,7 +201,7 @@ export class SocketStream implements ByteStream {
 
   async secure(pair: PlistRecord, signal: AbortSignal) {
     if (!Buffer.isBuffer(pair.HostCertificate) || !Buffer.isBuffer(pair.HostPrivateKey))
-      throw new PageActionPreconditionError('The iPhone pairing record is incomplete. Reconnect the device and verify that it trusts this Mac.');
+      throw new PageActionPreconditionError('The iPhone pairing record is incomplete. Reconnect the device or re-import its pairing plist.');
     this.socket.pause();
     this.socket.off('data', this.data);
     this.socket.off('error', this.error);
@@ -299,14 +364,23 @@ export async function probeWifiIosDevice(spec: string, signal: AbortSignal = Abo
     stream.close();
     stream = undefined;
     if (!id) {
-      const known = await knownPhysicalDevices(signal);
-      const byName = name ? known.find(entry => entry.name === name) : undefined;
+      const [macKnown, localIds] = await Promise.all([
+        knownPhysicalDevices(signal),
+        listLocalPairingDeviceIds(),
+      ]);
+      const seen = new Set(macKnown.map(entry => entry.id));
+      const candidates: Array<{ id: string; name?: string; fromLocal?: boolean }> = [
+        ...macKnown,
+        ...localIds.filter(localId => !seen.has(localId)).map(localId => ({ id: localId, fromLocal: true })),
+      ];
+      const byName = name ? candidates.find(entry => entry.name === name) : undefined;
       if (byName) {
         id = byName.id;
-      } else if (known.length === 1) {
-        id = known[0].id;
+      } else if (candidates.length === 1 && !candidates[0].fromLocal) {
+        id = candidates[0].id;
       } else {
-        for (const candidate of known) {
+        for (const candidate of candidates) {
+          if (signal.aborted) break;
           try {
             const pair = await pairingRecord({ id: candidate.id }, signal);
             const test = await tcpConnect(parsed.host, lockdownPort, signal);
@@ -371,13 +445,21 @@ export async function resolveIosDevice(
 }
 
 async function pairingRecord(device: UsbDevice, signal: AbortSignal) {
-  const socket = await muxSocket(signal);
+  signal.throwIfAborted();
+  const local = await readLocalPairingRecord(device.id);
+  if (local) return local;
   try {
-    const response = await muxRequest(socket, { MessageType: 'ReadPairRecord', PairRecordID: device.id }, signal);
-    if (!Buffer.isBuffer(response.PairRecordData))
-      throw new PageActionPreconditionError('Unlock the iPhone and tap Trust to pair it with this Mac.');
-    return record(parsePlist(response.PairRecordData));
-  } finally { socket.close(); }
+    const socket = await muxSocket(signal);
+    try {
+      const response = await muxRequest(socket, { MessageType: 'ReadPairRecord', PairRecordID: device.id }, signal);
+      if (!Buffer.isBuffer(response.PairRecordData))
+        throw new PageActionPreconditionError(missingPairingHelp());
+      return record(parsePlist(response.PairRecordData));
+    } finally { socket.close(); }
+  } catch (error) {
+    if (signal.aborted || error instanceof PageActionPreconditionError) throw error;
+    throw new PageActionPreconditionError(missingPairingHelp(), { cause: error });
+  }
 }
 
 async function propertyRequest(socket: ByteStream, request: PlistRecord, signal: AbortSignal) {
@@ -430,7 +512,11 @@ export class Lockdown {
       const start = await propertyRequest(socket, { Label: 'Mearl', Request: 'StartSession',
         HostID: pair.HostID, SystemBUID: pair.SystemBUID }, signal);
       if (start.Error || !start.SessionID)
-        throw new PageActionPreconditionError('Unlock the iPhone and verify that it trusts this Mac.');
+        throw new PageActionPreconditionError(
+          process.platform === 'darwin'
+            ? 'Unlock the iPhone and verify that it trusts this Mac.'
+            : 'Unlock the iPhone and verify that its pairing record in ~/.mearl/ios-lockdown/<UDID>.plist (or MEARL_IOS_PAIRING_DIR) is still trusted.',
+        );
       lockdown = new Lockdown(device, pair, start.EnableSessionSSL ? await socket.secure(pair, signal) : socket);
       if (device.connection === 'wifi' || device.host) {
         // iOS requires an active heartbeat session to keep Wi-Fi lockdown services open.

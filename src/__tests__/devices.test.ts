@@ -1,8 +1,13 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatAdbPublicKey, listConfiguredAndroidWifiDevices, parseAndroidWifiSpec, signAdbToken } from '../android-tcp.js';
 import { discoverPhones, parseAdbDevices } from '../devices.js';
-import { listConfiguredWifiDevices, listMuxDevices, parseWifiDeviceSpec } from '../ios/usb.js';
+import { discoverNativePhones } from '../ios/device.js';
+import { xmlPlist } from '../ios/plist.js';
+import { listConfiguredWifiDevices, listIosDevices, listLocalPairingDeviceIds, listMuxDevices, parseWifiDeviceSpec, readLocalPairingRecord } from '../ios/usb.js';
 import { discoverSimulators } from '../ios/simulator.js';
 
 vi.mock('../android-tcp.js', async importOriginal => ({
@@ -13,10 +18,15 @@ vi.mock('../ios/usb.js', async importOriginal => ({
   ...await importOriginal<typeof import('../ios/usb.js')>(),
   listMuxDevices: vi.fn(),
   listConfiguredWifiDevices: vi.fn(async () => []),
+  listIosDevices: vi.fn(async () => []),
 }));
 vi.mock('../ios/simulator.js', () => ({ discoverSimulators: vi.fn(async () => []) }));
 
 describe('phone discovery', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env.MEARL_IOS_PAIRING_DIR;
+  });
   it('distinguishes USB, ADB mDNS, TCP and blocked devices', () => {
     expect(
       parseAdbDevices(
@@ -127,5 +137,51 @@ describe('phone discovery', () => {
     expect(pub).toMatch(/^[A-Za-z0-9+/=]+ test@host\n$/);
     expect(Buffer.from(pub.split(' ')[0], 'base64')).toHaveLength(524);
     expect(signAdbToken(privateKey, Buffer.alloc(20, 7))).toHaveLength(256);
+  });
+
+  it('discovers configured Wi-Fi iPhones for native control on non-macOS without usbmuxd', async () => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+    vi.mocked(listIosDevices).mockResolvedValueOnce([
+      { id: '00008110-001234567890ABCD', connection: 'wifi', host: '192.0.2.40', name: 'iPhone 16' },
+    ]);
+    await expect(discoverNativePhones()).resolves.toEqual({
+      platform: 'ios',
+      devices: [
+        { id: '00008110-001234567890ABCD', name: 'iPhone 16', connection: 'wifi', status: 'ready', host: '192.0.2.40' },
+      ],
+    });
+  });
+
+  it('reads valid local iOS pairing plists while rejecting traversal and non-pairing files', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mearl-ios-pair-'));
+    try {
+      process.env.MEARL_IOS_PAIRING_DIR = dir;
+      const validId = '00008110-001234567890ABCD';
+      const validRecord = {
+        HostID: 'HOST-1',
+        SystemBUID: 'BUID-1',
+        HostCertificate: Buffer.from('cert'),
+        HostPrivateKey: Buffer.from('key'),
+      };
+      await writeFile(join(dir, `${validId}.plist`), xmlPlist(validRecord));
+      await writeFile(join(dir, 'SystemConfiguration.plist'), xmlPlist({ SystemBUID: 'BUID-1' }));
+      await writeFile(join(dir, '00008110-INCOMPLETE.plist'), xmlPlist({ HostID: 'HOST-2' }));
+      await writeFile(join(dir, '00008110-EMPTYCERT.plist'), xmlPlist({
+        HostID: 'HOST-3',
+        SystemBUID: 'BUID-3',
+        HostCertificate: Buffer.alloc(0),
+        HostPrivateKey: Buffer.from('key'),
+      }));
+
+      await expect(listLocalPairingDeviceIds()).resolves.toEqual([validId]);
+      await expect(readLocalPairingRecord(validId)).resolves.toEqual(validRecord);
+      await expect(readLocalPairingRecord(validId.toLowerCase())).resolves.toEqual(validRecord);
+      await expect(readLocalPairingRecord('SystemConfiguration')).resolves.toBeUndefined();
+      await expect(readLocalPairingRecord('../00008110-001234567890ABCD')).resolves.toBeUndefined();
+      await expect(readLocalPairingRecord('00008110-INCOMPLETE')).resolves.toBeUndefined();
+      await expect(readLocalPairingRecord('00008110-EMPTYCERT')).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

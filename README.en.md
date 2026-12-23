@@ -58,9 +58,9 @@ In **Codex** and **Antigravity**, ask your agent to open the embedded live scree
 | Target | Transport | Key capabilities |
 | --- | --- | --- |
 | Android Chrome / WebView | USB / Wi-Fi + CDP | Tabs, snapshots & interactions, screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
-| iOS Safari / WebView | USB / Wi-Fi / Simulator Web Inspector | Snapshots & interactions (plus trusted Mac USB / Wi-Fi touch/keyboard), screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
+| iOS Safari / WebView | USB / Wi-Fi / Simulator Web Inspector | Snapshots & interactions (plus trusted USB / Wi-Fi touch/keyboard), screenshots, logs/requests/tracking, cookies, host requests, mocks, header rules, timezone, uploads/downloads |
 | Native Android UI | USB / Wi-Fi | Accessibility + host OCR `@eN` & coordinate input (tap/double-tap/long-press), vertical & horizontal scrolling, typing (plus ADBKeyboard Unicode/CJK), keys, waits, screenshots, `logcat` logs, launch with URL |
-| Native iOS UI | Mac USB / Wi-Fi (iOS 27+) / Simulator XCTest | Accessibility + host OCR `@eN` & coordinate input (tap/double-tap/long-press), vertical & horizontal scrolling, typing, keys, waits, screenshots, `syslog` logs, launch with URL |
+| Native iOS UI | USB / Wi-Fi (iOS 27+) / macOS Simulator XCTest | Accessibility + host OCR `@eN` & coordinate input (tap/double-tap/long-press), vertical & horizontal scrolling, typing, keys, waits, screenshots, `syslog` logs, launch with URL |
 | Native HarmonyOS UI | USB / TCP (HDC) | Accessibility + host OCR `@eN` & coordinate input (tap/double-tap/long-press), vertical & horizontal scrolling, native UTF-8/CJK typing, keys, waits, screenshots, `hilog` logs, launch with URL, live preview |
 
 See [platform capabilities and limits](https://github.com/mearlhq/provider-mobile/blob/main/docs/platforms.en.md) for per-platform edge cases, download environment variables, deep-link launches, and switching between native and web targets.
@@ -73,7 +73,7 @@ See [platform capabilities and limits](https://github.com/mearlhq/provider-mobil
 - **Android**:
   - **Wireless**: Enable Wireless Debugging or a TCP port on the phone, then pass `<ip:port>` (e.g. `192.168.1.20:5555`) as `deviceId` or set `MEARL_ANDROID_WIFI_DEVICES` to connect via the built-in Node.js client (avoids macOS Local Network blocks; standard `adb pair` / `adb connect` also works).
   - **USB**: Enable USB debugging and install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (override path with `MEARL_ANDROID_ADB`).
-- **Physical iOS**: Connect once over USB, trust the computer, keep unlocked, and enable Settings → Apps → Safari → Advanced → Web Inspector (macOS uses system usbmuxd; Linux needs a running usbmuxd). On first USB attach, Mearl enables `EnableWifiConnections` so subsequent web and iOS 27+ native sessions work over Wi-Fi (if your network blocks mDNS, pass the iPhone IP directly as `deviceId` or set `MEARL_IOS_WIFI_DEVICES`). Native control requires iOS 27+ and Developer Mode.
+- **Physical iOS**: Connect once over USB on a Mac, trust the computer, keep unlocked, and enable Settings → Apps → Safari → Advanced → Web Inspector (Mearl enables `EnableWifiConnections` on first USB attach). Subsequent web and iOS 27+ native sessions work over Wi-Fi; if your network blocks mDNS or you are on Linux/Windows without `usbmuxd`, copy `/var/db/lockdown/<UDID>.plist` from a paired Mac to `~/.mearl/ios-lockdown/<UDID>.plist` (`chmod 600`, overridable via `MEARL_IOS_PAIRING_DIR`), then pass `<UDID>@<IP>` (or `<IP>`) as `deviceId` or set `MEARL_IOS_WIFI_DEVICES`. Native control requires iOS 27+ and Developer Mode.
 - **iOS Simulator (macOS)**: Complete Xcode first-run setup and install an iOS Simulator runtime (listed as `Simulator`). `launch` can boot a shut-down simulator (`--timeout 120`); native snapshots and trusted input use Xcode XCTest (requires iOS 17+ simulator; the Runner builds on first use and caches in `~/Library/Caches/mearl/ios-simulator`, allow `--timeout 90`).
 
 </details>

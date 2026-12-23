@@ -26,7 +26,7 @@ Safari 与开放检查的 App WebView 通过 Web Inspector 接入。第一张可
 - **网络与附件**：支持 Cookie 读写（用 `tabId` 指定存储）、宿主 `send_request`、响应 Mock、`set_rule`（`modifyHeaders`，多标签时传前台页 `tabId`）与 `page_upload`（每批最多 32 MiB）。`set_timezone` 覆盖页面 JS 的 `Date` / `Intl` 时区（空字符串恢复）；暂不支持标签页录制。
 - **快照与交互**：
   - `page_snapshot` 从 DOM 推断文本与角色（含开放 Shadow DOM，`full`/`dom` 含可访问 iframe；不含 WebMCP 目录）。
-  - `page_click` / `page_drag` / `page_press` 的 `auto` 与 `dom` 模式派发页面合成事件；需要可信输入时分别使用 `clickMode: "touch"`、`dragMode: "touch"`、`pressMode: "keyboard"`（需支持原生控制的 Mac USB / Wi-Fi 连接且网页在前台）。若原生弹窗阻塞 Web Inspector，可在同一 `browserId` / `tabId` 上用 `page_snapshot` 的 `full` 模式读取并操作原生控件。
+  - `page_click` / `page_drag` / `page_press` 的 `auto` 与 `dom` 模式派发页面合成事件；需要可信输入时分别使用 `clickMode: "touch"`、`dragMode: "touch"`、`pressMode: "keyboard"`（需支持原生控制的 USB / Wi-Fi 连接且网页在前台）。若原生弹窗阻塞 Web Inspector，可在同一 `browserId` / `tabId` 上用 `page_snapshot` 的 `full` 模式读取并操作原生控件。
   - `page_hover` 发送合成鼠标事件；`page_navigate` 支持 URL、刷新及 `history: "back" | "forward"`。
 - **下载（`page_download`）**：
   - 支持同源 HTTP(S) / Blob 直链，以及点击后 Web Inspector 可读的 HTTP 附件（上限 4 MiB，可传 `url` 限定）。
@@ -36,7 +36,7 @@ Safari 与开放检查的 App WebView 通过 Web Inspector 接入。第一张可
 
 ## iOS 原生界面
 
-真机需在 macOS 上通过 USB 或 Wi-Fi 连接已信任的 iOS 27 或更新版本设备。开发者模式关闭时 Provider 会引导开启；缺少镜像时自动下载并校验 Cryptex1 开发者镜像并挂载（首次需联网；若手机重启后在 Wi-Fi 下首次挂载超时，可先短接一次 USB 或运行 `xcrun devicectl device info ddiServices` 挂载后再拔线）。模拟器使用相同入口并传入其 `deviceId`。
+真机需通过 USB 或 Wi-Fi 连接已信任的 iOS 27 或更新版本设备（支持 macOS、Linux 与 Windows；非 macOS 无线直连见下文「iOS 无线调试」）。开发者模式关闭时 Provider 会引导开启；缺少镜像时自动下载并校验 Cryptex1 开发者镜像并挂载（首次需联网；若手机重启后在 Wi-Fi 下首次挂载超时，可先短接一次 USB 或运行 `xcrun devicectl device info ddiServices` 挂载后再拔线）。macOS 模拟器使用相同入口并传入其 `deviceId`。
 
 ```sh
 mearl browser_manage --local --timeout 180 --payload '{"operation":"attach","provider":"mobile","providerOptions":{"platform":"ios","nativeApp":true}}'
@@ -81,12 +81,23 @@ mearl browser_manage --local --timeout 180 --payload '{"operation":"launch","pro
    - Provider 会复用 `~/.android/adbkey`（不存在时自动生成 RSA 密钥，首次连接请在手机上点按「允许调试」），直接通过 Node.js 建连，不受 macOS 上独立 `adb` 二进制被本地网络权限拦截（`Bad file descriptor` / `No route to host`）的影响。
 2. **标准 `adb` 无线配对**：
    - 手机开启「开发者选项 → 无线调试」，Android 11+ 执行 `adb pair <IP:配对端口>`，必要时再 `adb connect <IP:连接端口>`，确认 `adb devices -l` 状态为 `device`。
+   - 若宿主机默认 `5037` 端口被其他服务占用（如部分云桌面环境），可设置 `ANDROID_ADB_SERVER_PORT` 指定其他端口，或直接使用方式 1 的内置纯 Node.js 直连。
 
 ### iOS 无线调试
 
 1. **首次开启**：用 USB 连接已信任的 iPhone 并接入一次 Mearl，Provider 会自动开启 `com.apple.mobile.wireless_lockdown` 的 `EnableWifiConnections`（也可在访达/Xcode 中勾选「通过 Wi-Fi 连接」）。
 2. **拔线使用**：保持手机亮屏解锁，同二层局域网下由 `usbmuxd` 自动发现并标注为 `Wi-Fi`。Provider 会自动维持 `com.apple.mobile.heartbeat` 心跳，网页调试与 iOS 27+ 原生控制均可直接使用。
-3. **企业网跨网段 / mDNS 被拦排查**：
+3. **非 macOS（Linux / Windows / 无影云桌面）免 `usbmuxd` 无线直连**：
+   - 从已信任配对过且开启 Wi-Fi 连接的 Mac 导出配对文件到目标机器（配对文件含私钥，建议限制权限）：
+     ```sh
+     # 在目标机器创建目录
+     mkdir -p ~/.mearl/ios-lockdown && chmod 700 ~/.mearl/ios-lockdown
+     # 从 Mac 复制配对记录（需要 sudo 权限读取 /var/db/lockdown）
+     sudo cat /var/db/lockdown/<UDID>.plist | ssh <目标主机> 'cat > ~/.mearl/ios-lockdown/<UDID>.plist && chmod 600 ~/.mearl/ios-lockdown/<UDID>.plist'
+     ```
+   - 也可用环境变量 `MEARL_IOS_PAIRING_DIR` 指定自定义配对目录。
+   - 配置 `MEARL_IOS_WIFI_DEVICES=<UDID>@<IP>`（或 `<IP>`，多台用逗号分隔），或直接在 `providerOptions.deviceId` 传入 `<UDID>@<IP>` / `<IP>`，即可纯 Node.js 无线直连网页调试与 iOS 27+ 原生控制，无需安装或运行 `usbmuxd`。
+4. **企业网跨网段 / mDNS 被拦排查**：
    - 若 `browser_list` 找不到无线设备，可先查 iPhone 局域网 IP（设置 → 无线局域网 → 点当前 Wi-Fi 右侧 `i`），测试 `ping <IP>` 与 TCP `62078` 端口是否可达。
    - 若 IP 单播可达但 mDNS 广播被拦，直接将 IP（如 `192.168.1.20`）或 `<UDID>@<IP>` 传入 `providerOptions.deviceId`，或在宿主环境中设置 `MEARL_IOS_WIFI_DEVICES=192.168.1.20`（多个设备用逗号分隔）。
    - 若手机重启后在 Wi-Fi 下首次挂载开发者镜像（DDI）超时，先短接一次 USB（或运行 `xcrun devicectl device info ddiServices`）完成挂载后即可拔线继续无线使用。

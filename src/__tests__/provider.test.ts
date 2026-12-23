@@ -651,4 +651,20 @@ describe('mobile Provider runtime', () => {
     expect((await fetch(frameUrl)).status).toBe(401);
     await provider.stop();
   });
+
+  it('skips discovery when attaching directly to an iOS Wi-Fi IP spec', async () => {
+    const discover = vi.fn(async (platform: Platform) => ({ platform, devices: [] as Phone[] }));
+    const discoverNative = vi.fn(async () => ({ platform: 'ios' as const, devices: [] as Phone[] }));
+    const provider = new MobileProvider({ discover, discoverNative });
+    const spy = vi.spyOn(provider as unknown as { resolveDirectWifi: () => Promise<Phone | undefined> }, 'resolveDirectWifi')
+      .mockResolvedValue(undefined);
+    await expect(provider.server.runtime.attach({ platform: 'ios', deviceId: '00008110-001234567890ABCD@192.0.2.50' }))
+      .rejects.toThrow('DEVICE_NOT_READY');
+    await expect(provider.server.runtime.attach({ platform: 'ios', nativeApp: true, deviceId: '192.0.2.50' }))
+      .rejects.toThrow('DEVICE_NOT_READY');
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(discover).not.toHaveBeenCalled();
+    expect(discoverNative).not.toHaveBeenCalled();
+    await provider.stop();
+  });
 });

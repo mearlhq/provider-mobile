@@ -38,8 +38,8 @@ export const phoneHelp: Record<Platform, Message> = {
     zh: '请通过 USB 连接 Android 手机，或通过 adb pair 无线配对，或通过 deviceId / MEARL_ANDROID_WIFI_DEVICES 直接传入手机 IP:端口（如 192.168.1.20:5555）。',
   },
   ios: {
-    en: 'Boot a simulator in Xcode, or connect an iPhone over USB or Wi-Fi and tap Trust. If mDNS is blocked on your network, pass the iPhone IP via deviceId or MEARL_IOS_WIFI_DEVICES.',
-    zh: '请在 Xcode 中启动模拟器，或通过 USB / Wi-Fi 连接已信任的 iPhone。若局域网屏蔽了 mDNS 广播，可通过 deviceId 或 MEARL_IOS_WIFI_DEVICES 传入 iPhone IP。',
+    en: 'Boot a simulator in Xcode (macOS), or connect an iPhone over USB or Wi-Fi and tap Trust. On non-macOS or when mDNS is blocked, copy the paired <UDID>.plist to ~/.mearl/ios-lockdown/ (or MEARL_IOS_PAIRING_DIR) and pass <UDID>@<IP> or <IP> via deviceId or MEARL_IOS_WIFI_DEVICES.',
+    zh: '请在 Xcode 中启动模拟器（macOS），或通过 USB / Wi-Fi 连接已信任的 iPhone。在非 macOS 或局域网屏蔽 mDNS 时，请将已配对的 <UDID>.plist 放到 ~/.mearl/ios-lockdown/（或 MEARL_IOS_PAIRING_DIR），并通过 deviceId 或 MEARL_IOS_WIFI_DEVICES 传入 <UDID>@<IP> 或 <IP>。',
   },
   harmony: {
     en: 'Connect a HarmonyOS device over USB with USB debugging enabled, or connect over TCP with hdc tconn <IP:port>.',

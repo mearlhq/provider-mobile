@@ -24,7 +24,7 @@ import {
   type ProviderStringSchema,
 } from '@mearl/provider';
 import { parseAndroidWifiSpec, probeAndroidWifiDevice, runAndroidTcpCommand } from './android-tcp.js';
-import { discoverPhones, executable, phoneHelp, type Message, type Phone, type Platform } from './devices.js';
+import { discoverPhones, executable, phoneHelp, type Discovery, type Message, type Phone, type Platform } from './devices.js';
 import { discoverAndroidWebViews, type AndroidWebView } from './android-webviews.js';
 import { AdbFiles } from './adb-files.js';
 import { launchPhoneBrowser } from './browser-launch.js';
@@ -636,11 +636,18 @@ export class MobileProvider {
     if (mode === 'screen' && appId && attachOnly)
       throw new PageActionPreconditionError('Omit appId to attach to the current screen, or allow launch to open the specified App.');
     const signal = this.shutdown.signal;
-    const { devices, problem } = await (platform === 'ios' ? this.deps.discoverNative() : this.deps.discover(platform));
-    const ready = devices.filter(phone => phone.status === 'ready' && attachable(phone, attachOnly));
-    if (!deviceId && ready.length > 1) throw new Error('Supply providerOptions.deviceId to select a phone.');
-    let phone = deviceId ? ready.find(candidate => candidate.id === deviceId) : ready[0];
-    if (!phone) phone = await this.resolveDirectWifi(platform, deviceId, signal);
+    let phone: Phone | undefined;
+    let problem: Discovery['problem'];
+    if (platform === 'ios' && deviceId && parseWifiDeviceSpec(deviceId)) {
+      phone = await this.resolveDirectWifi(platform, deviceId, signal);
+    } else {
+      const discovered = await (platform === 'ios' ? this.deps.discoverNative() : this.deps.discover(platform));
+      problem = discovered.problem;
+      const ready = discovered.devices.filter(candidate => candidate.status === 'ready' && attachable(candidate, attachOnly));
+      if (!deviceId && ready.length > 1) throw new Error('Supply providerOptions.deviceId to select a phone.');
+      phone = deviceId ? ready.find(candidate => candidate.id === deviceId) : ready[0];
+      if (!phone) phone = await this.resolveDirectWifi(platform, deviceId, signal);
+    }
     if (!phone && problem) throw new Error(`${problem.code}: ${problem.message.en}`);
     if (!phone) throw new Error(`DEVICE_NOT_READY: ${platform === 'ios' ? nativePhoneHelp.en : phoneHelp[platform].en}`);
     const targetAppId = mode === 'app' ? appId : undefined;
@@ -718,7 +725,7 @@ export class MobileProvider {
         return run(simulatorScreen);
       }
       if (phone.connection !== 'usb' && phone.connection !== 'wifi')
-        throw new PageActionPreconditionError('Native Safari UI requires a trusted iPhone connected to this Mac over USB or Wi-Fi.');
+        throw new PageActionPreconditionError('Native Safari UI requires a trusted iPhone connected over USB or Wi-Fi.');
       const native = await IosNative.open(phone, bundleId, true, signal, deadline);
       try { return await run(native); }
       finally { await native.dispose(); }
@@ -761,11 +768,20 @@ export class MobileProvider {
     };
     assertPending();
     if (socket && platform !== 'android') throw new Error('webview selects an Android App WebView.');
-    const { devices, problem } = await this.deps.discover(platform);
-    assertPending();
-    const ready = devices.filter(phone => phone.status === 'ready' && attachable(phone, attachOnly));
-    let phone = deviceId ? devices.find(candidate => candidate.id === deviceId) : ready[0];
-    if (!phone) phone = await this.resolveDirectWifi(platform, deviceId, signal);
+    let phone: Phone | undefined;
+    let problem: Discovery['problem'];
+    let ready: Phone[] = [];
+    if (platform === 'ios' && deviceId && parseWifiDeviceSpec(deviceId)) {
+      phone = await this.resolveDirectWifi(platform, deviceId, signal);
+      assertPending();
+    } else {
+      const discovered = await this.deps.discover(platform);
+      assertPending();
+      problem = discovered.problem;
+      ready = discovered.devices.filter(candidate => candidate.status === 'ready' && attachable(candidate, attachOnly));
+      phone = deviceId ? discovered.devices.find(candidate => candidate.id === deviceId) : ready[0];
+      if (!phone) phone = await this.resolveDirectWifi(platform, deviceId, signal);
+    }
     if (!phone && problem) throw new Error(`${problem.code}: ${problem.message.en}`);
     if (!deviceId && ready.length > 1)
       throw new Error(

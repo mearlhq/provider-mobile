@@ -1,6 +1,6 @@
 {
   "name": "@mearl/provider-mobile",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Control mobile browsers, App WebViews, and native Android and iOS interfaces with Mearl",
   "type": "module",
   "license": "Apache-2.0",
@@ -69,8 +69,8 @@
           "从 discovery.launchForm.inputSchema.properties.deviceId.options 选择未禁用的设备，把 value 作为 providerOptions.deviceId。仅有一台可用设备时可省略 deviceId。",
           "接入 iPhone：mearl browser_manage --local --payload '{\"operation\":\"attach\",\"provider\":\"mobile\",\"providerOptions\":{\"platform\":\"ios\",\"deviceId\":\"<deviceId>\"}}'。",
           "接入原生界面或 App 时传入 nativeApp: true（可选 appId 与 url）；Android App WebView 使用 android-webview 启动表单并传入 webview。",
-          "使用 browser_manage launch 启动手机浏览器或原生 App。Android 支持 USB（adb）与无线直连（无需依赖外部 adb，在 providerOptions.deviceId 直接传 <IP:端口> 如 192.168.1.20:5555 或配置 MEARL_ANDROID_WIFI_DEVICES，也兼容 adb pair/connect）；iPhone 支持 USB、Wi-Fi 与本机 Xcode 模拟器（标注为 Simulator）。",
-          "iOS 无线调试（网页与 iOS 27+ 原生控制均支持）：首次通过 USB 接入 Mearl 时会自动开启 EnableWifiConnections；拔线后同二层局域网由 usbmuxd 自动发现。若公司/企业 Wi-Fi 拦截 mDNS 广播导致列表为空，可在 providerOptions.deviceId 直接传 iPhone IP（如 192.168.1.20 或 <UDID>@<IP>）或配置 MEARL_IOS_WIFI_DEVICES。设备重启后若无线挂载开发者镜像超时，先短接一次 USB（或运行 xcrun devicectl device info ddiServices）挂载后再拔线。",
+          "使用 browser_manage launch 启动手机浏览器或原生 App。Android 支持 USB（adb，若宿主机 5037 端口被占用可设 ANDROID_ADB_SERVER_PORT）与无线直连（无需依赖外部 adb，在 providerOptions.deviceId 直接传 <IP:端口> 如 192.168.1.20:5555 或配置 MEARL_ANDROID_WIFI_DEVICES，也兼容 adb pair/connect）；iPhone 支持 USB、Wi-Fi 与本机 Xcode 模拟器（标注为 Simulator）。",
+          "iOS 无线调试（网页与 iOS 27+ 原生控制均支持，跨 macOS / Linux / Windows）：首次在 Mac 上通过 USB 接入 Mearl 时会自动开启 EnableWifiConnections；同二层局域网可由 usbmuxd 自动发现。若网络拦截 mDNS 或在非 macOS（如 Linux / 无影云桌面，无 usbmuxd）上无线直连，请从已配对的 Mac 复制 /var/db/lockdown/<UDID>.plist 到目标机器的 ~/.mearl/ios-lockdown/<UDID>.plist（建议 chmod 600，也可用 MEARL_IOS_PAIRING_DIR 覆盖目录），再在 providerOptions.deviceId 传 <UDID>@<IP>（或 <IP>）或配置 MEARL_IOS_WIFI_DEVICES。设备重启后若无线挂载开发者镜像超时，先短接一次 USB（或运行 xcrun devicectl device info ddiServices）挂载后再拔线。",
           "用返回的 browserId 运行 mearl tab_list --browser '<browserId>'。如果 Safari 没有可调试网页，请解锁 iPhone，在 Safari 打开一个网页后再查询。",
           "调试结束使用 browser_manage detach 断开，保留手机上的 App、浏览器和标签页。"
         ],

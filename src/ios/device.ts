@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PageActionPreconditionError } from '@mearl/browser-core';
 import type { Discovery, Phone } from '../devices.js';
@@ -12,15 +11,11 @@ import { DeviceServices } from './xpc.js';
 import { discoverSimulators } from './simulator.js';
 
 export const nativePhoneHelp = {
-  en: 'Boot an iOS Simulator in Xcode, or connect an unlocked iPhone running iOS 27 or later over USB or Wi-Fi (after trusting this Mac). If mDNS is blocked, pass the iPhone IP via deviceId or MEARL_IOS_WIFI_DEVICES.',
-  zh: '请在 Xcode 中启动 iOS 模拟器，或通过 USB / Wi-Fi 连接已信任的 iOS 27+ 真机。若局域网屏蔽了 mDNS，可通过 deviceId 或 MEARL_IOS_WIFI_DEVICES 传入 iPhone IP。',
+  en: 'Boot an iOS Simulator in Xcode (macOS), or connect an unlocked iPhone running iOS 27 or later over USB or Wi-Fi. On non-macOS or when mDNS is blocked, copy the paired <UDID>.plist to ~/.mearl/ios-lockdown/ (or MEARL_IOS_PAIRING_DIR) and pass <UDID>@<IP> or <IP> via deviceId or MEARL_IOS_WIFI_DEVICES.',
+  zh: '请在 Xcode 中启动 iOS 模拟器（macOS），或通过 USB / Wi-Fi 连接已信任的 iOS 27+ 真机。在非 macOS 或局域网屏蔽 mDNS 时，请将已配对的 <UDID>.plist 放到 ~/.mearl/ios-lockdown/（或 MEARL_IOS_PAIRING_DIR），并通过 deviceId 或 MEARL_IOS_WIFI_DEVICES 传入 <UDID>@<IP> 或 <IP>。',
 };
 
 export async function discoverNativePhones(): Promise<Discovery> {
-  if (process.platform !== 'darwin') return { platform: 'ios', devices: [], problem: {
-    code: 'DISCOVERY_FAILED',
-    message: { en: 'Native iPhone control currently requires macOS.', zh: 'iPhone 原生界面控制目前需要 macOS。' },
-  } };
   const simulators = await discoverSimulators(17);
   try {
     const devices: Phone[] = (await listIosDevices()).map(({ id, connection, name, host }) =>
@@ -67,8 +62,8 @@ export class IosDevice {
   }
 
   static async open(phone: Phone, signal: AbortSignal) {
-    if (process.platform !== 'darwin' || (phone.connection !== 'usb' && phone.connection !== 'wifi'))
-      throw new PageActionPreconditionError('Native iPhone control requires a USB or Wi-Fi connection to a Mac.');
+    if (phone.connection !== 'usb' && phone.connection !== 'wifi')
+      throw new PageActionPreconditionError('Native iPhone control requires a USB or Wi-Fi connection.');
     const device = await resolveIosDevice(phone, signal);
     if (!device) throw new PageActionPreconditionError(nativePhoneHelp.en);
     const lockdown = await Lockdown.open(device, signal);
@@ -199,7 +194,7 @@ function belongsTo(process: NativeProcess, bundleId: string, directory: string) 
   if (process.bundleId !== undefined) return process.bundleId === bundleId;
   if (!process.path) return false;
   let path: string;
-  try { path = process.path.startsWith('file:') ? fileURLToPath(process.path) : process.path; }
+  try { path = process.path.startsWith('file:') ? decodeURIComponent(new URL(process.path).pathname) : process.path; }
   catch { return false; }
   const normalize = (value: string) => value.replace(/^\/private(?=\/var\/)/, '').replace(/\/$/, '');
   const prefix = normalize(directory) + '/';
