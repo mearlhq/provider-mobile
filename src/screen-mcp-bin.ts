@@ -6,15 +6,16 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MobileScreenMcpServer, SCREEN_MCP_VERSION } from './screen-mcp.js';
 
-const ANTIGRAVITY_PLUGIN_NAME = 'mearl-mobile-screen';
+const ANTIGRAVITY_PLUGIN_NAME = 'mearl-mobile';
+const LEGACY_ANTIGRAVITY_PLUGIN_NAMES = ['mearl-mobile-screen'];
 const CODEX_SERVER_NAME = 'mearl_mobile_screen';
 
 function binPath(): string {
   return resolve(fileURLToPath(import.meta.url));
 }
 
-function antigravityPluginDir(): string {
-  return join(homedir(), '.gemini', 'config', 'plugins', ANTIGRAVITY_PLUGIN_NAME);
+function antigravityPluginDir(name: string = ANTIGRAVITY_PLUGIN_NAME): string {
+  return join(homedir(), '.gemini', 'config', 'plugins', name);
 }
 
 function codexConfigPath(): string {
@@ -28,6 +29,12 @@ const MEARL_LOGO_SVG = `<svg width="128" height="128" viewBox="0 0 128 128" xmln
 `;
 
 function installAntigravity(): string {
+  for (const legacyName of LEGACY_ANTIGRAVITY_PLUGIN_NAMES) {
+    const legacyDir = antigravityPluginDir(legacyName);
+    if (existsSync(legacyDir)) {
+      rmSync(legacyDir, { recursive: true, force: true });
+    }
+  }
   const dir = antigravityPluginDir();
   mkdirSync(join(dir, 'assets'), { recursive: true });
   writeFileSync(join(dir, 'assets', 'logo.svg'), MEARL_LOGO_SVG, 'utf8');
@@ -58,10 +65,14 @@ function installAntigravity(): string {
 }
 
 function uninstallAntigravity(): boolean {
-  const dir = antigravityPluginDir();
-  if (!existsSync(dir)) return false;
-  rmSync(dir, { recursive: true, force: true });
-  return true;
+  let removed = false;
+  for (const name of [ANTIGRAVITY_PLUGIN_NAME, ...LEGACY_ANTIGRAVITY_PLUGIN_NAMES]) {
+    const dir = antigravityPluginDir(name);
+    if (!existsSync(dir)) continue;
+    rmSync(dir, { recursive: true, force: true });
+    removed = true;
+  }
+  return removed;
 }
 
 function tomlString(value: string): string {
