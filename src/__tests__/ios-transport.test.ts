@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { pasteViaClipboard } from '../ios/clipboard.js';
 import { NativeAppService, NativeTouch } from '../ios/core-device.js';
@@ -295,5 +298,129 @@ it('pipelines multiple TCP segments in flight and advances on cumulative ACKs', 
     conn.close();
   } finally {
     tunnel.close();
+  }
+});
+
+it('caps outbound TCP segments at 1400 bytes even when the tunnel MTU and peer MSS are 16 KB', async () => {
+  const input = new StreamBuffer();
+  const local = 'fd00::2';
+  const remote = 'fd00::1';
+  const reply = Buffer.from(JSON.stringify({
+    clientParameters: { address: local, mtu: 16000 },
+    serverAddress: remote,
+    serverRSDPort: 49152,
+  }));
+  const replyHeader = Buffer.alloc(10);
+  replyHeader.write('CDTunnel', 0, 'ascii');
+  replyHeader.writeUInt16BE(reply.length, 8);
+  input.push(Buffer.concat([replyHeader, reply]));
+
+  const segmentLengths: number[] = [];
+  let peerSeq = 2000;
+  let expectedClientSeq = 0;
+  let clientPort = 0;
+  let remotePort = 0;
+
+  function buildPeerPacket(flags: number, ackNum: number, mss?: number) {
+    const options = mss === undefined ? Buffer.alloc(0) : Buffer.from([2, 4, mss >> 8, mss & 0xff]);
+    const tcp = Buffer.alloc(20 + options.length);
+    tcp.writeUInt16BE(remotePort, 0);
+    tcp.writeUInt16BE(clientPort, 2);
+    tcp.writeUInt32BE(peerSeq >>> 0, 4);
+    tcp.writeUInt32BE(ackNum >>> 0, 8);
+    tcp[12] = ((20 + options.length) / 4) << 4;
+    tcp[13] = flags;
+    tcp.writeUInt16BE(65535, 14);
+    options.copy(tcp, 20);
+    const header = Buffer.alloc(40);
+    header[0] = 0x60;
+    header.writeUInt16BE(tcp.length, 4);
+    header[6] = 6;
+    header[7] = 64;
+    header.writeUInt16BE(0xfd00, 8);
+    header.writeUInt16BE(1, 22);
+    header.writeUInt16BE(0xfd00, 24);
+    header.writeUInt16BE(2, 38);
+    return Buffer.concat([header, tcp]);
+  }
+
+  const write = vi.fn(async (bytes: Buffer) => {
+    if (bytes.subarray(0, 8).toString('ascii') === 'CDTunnel') return;
+    if (bytes.length < 60 || (bytes[0] >> 4) !== 6 || bytes[6] !== 6) return;
+    const tcp = bytes.subarray(40);
+    const dataOffset = (tcp[12] >> 4) * 4;
+    const flags = tcp[13];
+    const seq = tcp.readUInt32BE(4);
+    const payload = tcp.subarray(dataOffset);
+    clientPort = tcp.readUInt16BE(0);
+    remotePort = tcp.readUInt16BE(2);
+    if (flags & 2) {
+      expectedClientSeq = (seq + 1) >>> 0;
+      const synAck = buildPeerPacket(2 | 16, expectedClientSeq, 15940);
+      peerSeq = (peerSeq + 1) >>> 0;
+      queueMicrotask(() => input.push(synAck));
+      return;
+    }
+    if (payload.length && seq === expectedClientSeq) {
+      segmentLengths.push(payload.length);
+      expectedClientSeq = (expectedClientSeq + payload.length) >>> 0;
+      if (flags & 8) {
+        const ackNum = expectedClientSeq;
+        queueMicrotask(() => input.push(buildPeerPacket(16, ackNum)));
+      }
+    }
+  });
+
+  const signal = AbortSignal.timeout(5_000);
+  const tunnel = await DeviceTunnel.open({ read: input.read.bind(input), write, close: () => input.end() }, signal);
+  try {
+    expect(tunnel.segmentSize).toBe(15940);
+    const conn = await tunnel.connect(50000, signal);
+    await conn.write(Buffer.alloc(5000, 0x7a));
+    expect(segmentLengths).toEqual([1400, 1400, 1400, 800]);
+    conn.close();
+  } finally {
+    tunnel.close();
+  }
+});
+
+it('closes the tunnel before downloading uncached or corrupt developer image files', async () => {
+  const cacheRoot = mkdtempSync(join(tmpdir(), 'mearl-ddi-cache-'));
+  const previousEnv = process.env.MEARL_IOS_DDI_CACHE_DIR;
+  process.env.MEARL_IOS_DDI_CACHE_DIR = cacheRoot;
+  const order: string[] = [];
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    order.push('fetch');
+    return new Response(null, { status: 503 });
+  });
+  try {
+    // Seed size-matching but corrupt (zeroed) cache files to ensure SHA-256 verification catches them.
+    const revDir = join(cacheRoot, 'a9ae4c1c47105d195d860badf04c0e2a835b99d8');
+    mkdirSync(revDir, { recursive: true });
+    writeFileSync(join(revDir, 'BuildManifest.plist'), Buffer.alloc(804097));
+    writeFileSync(join(revDir, 'Image.dmg'), Buffer.alloc(17239040));
+    writeFileSync(join(revDir, 'Image.dmg.trustcache'), Buffer.alloc(1851));
+    writeFileSync(join(revDir, 'Image.dmg.cryptex_info'), Buffer.alloc(428));
+    writeFileSync(join(revDir, 'Image.dmg.root_hash'), Buffer.alloc(229));
+
+    const request = vi.fn().mockResolvedValue({ argv: {} });
+    const closeXpc = vi.fn();
+    const closeServices = vi.fn(() => { order.push('close-tunnel'); });
+    const reconnect = vi.fn();
+    const services = {
+      xpc: vi.fn().mockResolvedValue({ request, close: closeXpc }),
+      close: closeServices,
+    } as unknown as DeviceServices;
+
+    await expect(mountDeveloperImage(services, AbortSignal.timeout(5_000), reconnect)).rejects.toThrow('HTTP 503');
+    expect(closeServices).toHaveBeenCalledOnce();
+    expect(order[0]).toBe('close-tunnel');
+    expect(order.slice(1).every(step => step === 'fetch')).toBe(true);
+    expect(reconnect).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+    if (previousEnv === undefined) delete process.env.MEARL_IOS_DDI_CACHE_DIR;
+    else process.env.MEARL_IOS_DDI_CACHE_DIR = previousEnv;
+    rmSync(cacheRoot, { recursive: true, force: true });
   }
 });

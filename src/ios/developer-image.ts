@@ -1,11 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { sendSigningRequest } from './apple-tss.js';
 import { parsePlist, record, xmlPlist, type PlistRecord } from './plist.js';
 import { XpcFileTransfer, XpcInt, xpcRecord, type DeviceServices, type XpcRecord } from './xpc.js';
 
 const cryptexService = 'com.apple.security.cryptexd.remote';
 const developerImageId = 'com.apple.MobileAsset.DDI';
-const imageSource = 'https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/a9ae4c1c47105d195d860badf04c0e2a835b99d8/PersonalizedImages/Xcode_iOS_DDI_Cryptex/';
+const imageRevision = 'a9ae4c1c47105d195d860badf04c0e2a835b99d8';
+const imageSource = `https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/${imageRevision}/PersonalizedImages/Xcode_iOS_DDI_Cryptex/`;
 // Xcode 27.1 Cryptex1 DDI. Keep the revision, sizes, and digests together when updating.
 const imageAssets = {
   manifest: ['BuildManifest.plist', 804097, '537391eb2f37e604fc693f422c1568af97220067853e663391ba3e8258569d6e'],
@@ -15,7 +19,38 @@ const imageAssets = {
   volumehash: ['Image.dmg.root_hash', 229, '5f3281961396be5fe008e11641ffc25c7db24c11d3789ff0c4ff0fa6d47b94ca'],
 } as const;
 
-async function downloadAsset([name, size, digest]: readonly [string, number, string], signal: AbortSignal) {
+function cacheDirectory(): string {
+  const override = process.env.MEARL_IOS_DDI_CACHE_DIR?.trim();
+  if (override) return join(override, imageRevision);
+  if (process.platform === 'darwin') {
+    return join(homedir(), 'Library', 'Caches', 'mearl', 'ios-ddi', imageRevision);
+  }
+  return join(homedir(), '.mearl', 'cache', 'ios-ddi', imageRevision);
+}
+
+function readCachedAsset(dir: string, [name, size, digest]: readonly [string, number, string]): Buffer | undefined {
+  try {
+    const bytes = readFileSync(join(dir, name));
+    if (bytes.length === size && createHash('sha256').update(bytes).digest('hex') === digest) {
+      return bytes;
+    }
+  } catch { /* Cache miss or unreadable file; fall back to download. */ }
+  return undefined;
+}
+
+function writeCachedAsset(dir: string, name: string, bytes: Buffer): void {
+  const target = join(dir, name);
+  const temp = `${target}.tmp.${randomUUID()}`;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(temp, bytes, { mode: 0o600 });
+    renameSync(temp, target);
+  } catch {
+    try { rmSync(temp, { force: true }); } catch { /* Best-effort cleanup. */ }
+  }
+}
+
+async function downloadAsset(dir: string, [name, size, digest]: readonly [string, number, string], signal: AbortSignal): Promise<Buffer> {
   const response = await fetch(imageSource + name, { signal, redirect: 'error' });
   if (!response.ok || !response.body) throw new Error(`Could not download ${name} (HTTP ${response.status}).`);
   const reader = response.body.getReader();
@@ -32,6 +67,7 @@ async function downloadAsset([name, size, digest]: readonly [string, number, str
   } finally { await reader.cancel().catch(() => {}); }
   if (offset !== size || createHash('sha256').update(bytes).digest('hex') !== digest)
     throw new Error(`Developer image verification failed for ${name}.`);
+  writeCachedAsset(dir, name, bytes);
   return bytes;
 }
 
@@ -114,15 +150,34 @@ async function requestTicket(identity: PlistRecord, chip: XpcRecord, nonceBlob: 
   return ticket;
 }
 
-export async function mountDeveloperImage(services: DeviceServices, signal: AbortSignal) {
-  if (await isInstalled(services, signal)) return;
+export async function mountDeveloperImage(
+  services: DeviceServices,
+  signal: AbortSignal,
+  reconnect?: () => Promise<DeviceServices>,
+): Promise<DeviceServices> {
+  if (await isInstalled(services, signal)) return services;
 
-  const download = (asset: readonly [string, number, string]) => downloadAsset(asset, signal);
-  const [manifest, image, trustcache, info, volumehash] = await Promise.all(Object.values(imageAssets).map(download));
+  const dir = cacheDirectory();
+  const assetList = Object.values(imageAssets);
+  const cached = assetList.map(asset => readCachedAsset(dir, asset));
+  let activeServices = services;
+  let resolved: Buffer[];
+  if (cached.every((bytes): bytes is Buffer => bytes !== undefined)) {
+    resolved = cached;
+  } else {
+    // Close the tunnel before downloading uncached DDI assets so a slow
+    // download does not leave the CoreDevice tunnel idle until it drops.
+    if (reconnect) activeServices.close();
+    resolved = await Promise.all(
+      assetList.map((asset, index) => cached[index] ?? downloadAsset(dir, asset, signal)),
+    );
+    if (reconnect) activeServices = await reconnect();
+  }
+  const [manifest, image, trustcache, info, volumehash] = resolved;
   const identity = buildIdentity(manifest);
   const domain = BigInt(Number(identity['Cryptex1,NonceDomain']));
-  const chip = await invoke(services, 'read-personalization-id', {}, signal);
-  const nonce = await invoke(services, 'get-nonce', { 'nonce-domain-handle': domain }, signal);
+  const chip = await invoke(activeServices, 'read-personalization-id', {}, signal);
+  const nonce = await invoke(activeServices, 'get-nonce', { 'nonce-domain-handle': domain }, signal);
   const im4m = await requestTicket(identity, chip, nonce.nonce, signal);
   const files = Object.fromEntries(Object.entries({ image, trustcache, im4m, info, volumehash })
     .map(([key, bytes], index) => [key, new XpcFileTransfer(index + 1, bytes)]));
@@ -142,10 +197,11 @@ export async function mountDeveloperImage(services: DeviceServices, signal: Abor
     },
     ...files,
   };
-  const connection = await services.xpc(cryptexService, signal);
+  const connection = await activeServices.xpc(cryptexService, signal);
   try {
     await connection.send({ routine: 'install', argv }, true, signal);
     for (const file of Object.values(files)) await connection.sendFile(file, signal);
     unwrap('install', await connection.receive(signal));
   } finally { connection.close(); }
+  return activeServices;
 }

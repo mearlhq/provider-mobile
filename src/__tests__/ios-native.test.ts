@@ -462,3 +462,47 @@ it('supports longPress, single-session doubleTap (ref and point), horizontal scr
     expect(logs).toEqual({ logs: [{ level: 'error', source: 'App', text: 'boom' }], total: 1, source: 'syslog' });
   } finally { await target.dispose(); }
 });
+
+it('preserves sibling snapshot refs when a pre-dispatch click fails on one changed control', async () => {
+  const { screen, snapshot, gesture } = fixture();
+  const secondButton: AxNode = { ...button, id: '914:2', label: 'Keep working', rect: { x: 20, y: 200, width: 120, height: 40 } };
+  snapshot.mockResolvedValue({ ...screen, nodes: [app, button, secondButton] });
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    const snap = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    const firstRef = snap.snapshot.match(/(@e\d+) \[button "Show options"\]/)?.[1];
+    const secondRef = snap.snapshot.match(/(@e\d+) \[button "Keep working"\]/)?.[1];
+    expect(firstRef).toBeDefined();
+    expect(secondRef).toBeDefined();
+    // First button moved; second button is still unchanged.
+    snapshot.mockResolvedValue({ ...screen, nodes: [app, { ...button, rect: { ...button.rect!, x: 9 } }, secondButton] });
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector: firstRef } }))
+      .rejects.toMatchObject({ pageActionFailureStage: 'precondition' });
+    expect(gesture).not.toHaveBeenCalled();
+    // Sibling ref from the same snapshot remains valid without re-snapshotting.
+    await expect(target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector: secondRef } }))
+      .resolves.toEqual({ clicked: true });
+    expect(gesture).toHaveBeenCalledExactlyOnceWith({ x: 80, y: 220 }, { x: 80, y: 220 }, expect.anything(), 55, expect.any(AbortSignal));
+  } finally { await target.dispose(); }
+});
+
+it('omits cards buried behind a bottom tab bar and taps the exposed area of partially occluded cards', async () => {
+  const { screen, snapshot, gesture } = fixture();
+  const tab1: AxNode = { ...button, id: '914:20', role: 'tab', label: 'Jobs', rect: { x: 0, y: 790, width: 201, height: 50 } };
+  const tab2: AxNode = { ...button, id: '914:21', role: 'tab', label: 'Profile', rect: { x: 201, y: 790, width: 201, height: 50 } };
+  const buriedCard: AxNode = { ...button, id: '914:22', label: 'Buried card', rect: { x: 16, y: 786, width: 370, height: 150 } };
+  const partialCard: AxNode = { ...button, id: '914:23', label: 'Partial card', rect: { x: 16, y: 730, width: 370, height: 150 } };
+  snapshot.mockResolvedValue({ ...screen, nodes: [app, partialCard, buriedCard, tab1, tab2] });
+  const target = await IosNative.open(phone, undefined, true, signal());
+  try {
+    const snap = await target.invoke({ browserId: 'ios-native', action: 'page_snapshot', data: { tabId: 1 } }) as { snapshot: string };
+    expect(snap.snapshot).not.toMatch(/@e\d+ \[button "Buried card"\]/);
+    const partialRef = snap.snapshot.match(/(@e\d+) \[button "Partial card"\]/)?.[1];
+    const tabRef = snap.snapshot.match(/(@e\d+) \[tab "Jobs"\]/)?.[1];
+    expect(partialRef).toBeDefined();
+    expect(tabRef).toBeDefined();
+    await target.invoke({ browserId: 'ios-native', action: 'page_click', data: { tabId: 1, selector: partialRef } });
+    // Exposed area above tabBarTop (790) is [730, 790] -> center y = 760.
+    expect(gesture).toHaveBeenLastCalledWith({ x: 201, y: 760 }, { x: 201, y: 760 }, expect.anything(), 55, expect.any(AbortSignal));
+  } finally { await target.dispose(); }
+});

@@ -8,6 +8,9 @@ const udp = 17;
 const ipv6Size = 40;
 const tcpSize = 20;
 const fin = 1, syn = 2, rst = 4, push = 8, ack = 16;
+// CoreDevice USB tunnels drop outbound TCP segments larger than a standard IPv6
+// frame even when the tunnel handshake and peer SYN-ACK advertise a 16 KB MTU.
+const maxSendSegmentSize = 1400;
 const maxSendWindow = 128 * 1024;
 const retransmitWaits = [400, 800, 1600, 3200, 6400];
 
@@ -168,7 +171,7 @@ class TunnelTcp implements ByteStream {
   private nextSend = randomInt(0, 2 ** 32);
   private sendUnacked = this.nextSend;
   private nextReceive?: number;
-  private peerSegmentSize = 1440;
+  private peerSegmentSize = maxSendSegmentSize;
   private peerWindow = 65535;
   private peerWindowShift = 0;
   private unackedBytes = 0;
@@ -181,7 +184,7 @@ class TunnelTcp implements ByteStream {
   private outgoing = Promise.resolve();
 
   constructor(private readonly tunnel: DeviceTunnel, readonly localPort: number, readonly remotePort: number) {
-    this.peerSegmentSize = Math.min(tunnel.segmentSize, 1440);
+    this.peerSegmentSize = Math.min(tunnel.segmentSize, maxSendSegmentSize);
   }
 
   async open(signal: AbortSignal) {
@@ -346,7 +349,7 @@ class TunnelTcp implements ByteStream {
       if (len < 2 || offset + len > headerEnd) break;
       if (kind === 2 && len === 4) {
         const mss = packet.readUInt16BE(offset + 2);
-        if (mss >= 536) this.peerSegmentSize = Math.min(mss, this.tunnel.segmentSize);
+        if (mss >= 536) this.peerSegmentSize = Math.min(mss, this.tunnel.segmentSize, maxSendSegmentSize);
       } else if (kind === 3 && len === 3) {
         this.peerWindowShift = Math.min(14, packet[offset + 2]);
       }

@@ -50,7 +50,20 @@ function inside(point: unknown, size: Size): point is Point {
 const portraitTopInset = 54;
 const portraitBottomInset = 34;
 
-function visibleCenter(node: AxNode, size: Size): Point | undefined {
+function bottomTabBarTop(nodes: AxNode[], size: Size): number | undefined {
+  let count = 0;
+  let minY = Number.POSITIVE_INFINITY;
+  const threshold = size.height * 0.75;
+  for (const node of nodes) {
+    if (node.role === 'tab' && node.rect && node.rect.y >= threshold && node.rect.y < size.height) {
+      count++;
+      if (node.rect.y < minY) minY = node.rect.y;
+    }
+  }
+  return count >= 2 ? minY : undefined;
+}
+
+function visibleCenter(node: AxNode, size: Size, tabBarTop: number | undefined): Point | undefined {
   if (!node.rect) return undefined;
   const { x, y, width, height } = node.rect;
   const left = Math.max(0, x), right = Math.min(size.width, x + width);
@@ -68,6 +81,16 @@ function visibleCenter(node: AxNode, size: Size): Point | undefined {
     if (y + height > size.height) {
       if (top >= safeBottom) return undefined;
       if (safeBottom - top >= 8) bottom = Math.min(bottom, safeBottom);
+    }
+  }
+  if (tabBarTop !== undefined && node.role !== 'tab') {
+    // Content scrolled behind a bottom tab bar should tap its exposed portion
+    // above the bar, or be treated as non-tappable if barely visible or buried.
+    if (y < tabBarTop && bottom > tabBarTop) {
+      if (tabBarTop - top < 8) return undefined;
+      bottom = tabBarTop;
+    } else if (y >= tabBarTop && y + height > size.height) {
+      return undefined;
     }
   }
   return { x: (left + right) / 2, y: (top + bottom) / 2 };
@@ -308,7 +331,9 @@ export class IosNative {
     let textNodes = 0;
     const axTextRects: OcrRect[] = [];
     const depths = new Map<string, number>();
-    const foreground = new Set(appNodes(screen).map(node => node.id));
+    const foregroundNodes = appNodes(screen);
+    const foreground = new Set(foregroundNodes.map(node => node.id));
+    const tabBarTop = bottomTabBarTop(foregroundNodes, screen);
     for (const node of appPid === undefined ? screen.nodes : appNodes(screen, appPid)) {
       const parent = node.parent ? byId.get(node.parent) : undefined;
       const level = node.parent ? (depths.get(node.parent) ?? 0) + 1 : 0;
@@ -323,7 +348,7 @@ export class IosNative {
           });
         }
       }
-      const ref = visibleCenter(node, screen) && !node.disabled && node.role !== 'application'
+      const ref = visibleCenter(node, screen, tabBarTop) && !node.disabled && node.role !== 'application'
         && (node.label || node.role !== 'generic') && foreground.has(node.id) ? nextRef() : undefined;
       if (ref) refs.set(ref, node);
       const rendered = { ref, role: node.role, name: node.label.slice(0, 1000), value: node.value?.slice(0, 1000),
@@ -412,15 +437,17 @@ export class IosNative {
   }
 
   private async tapReference(reference: AxNode, signal: AbortSignal,
-    foreground = (screen: AxScreen) => screen.apps[0]?.pid, exact = false, duration = 55, repeat = 1) {
+    foreground = (screen: AxScreen) => screen.apps[0]?.pid, exact = false, duration = 55, repeat = 1, refKey?: string) {
     await this.gesture(signal, screen => {
       const nodes = appNodes(screen, foreground(screen));
+      const tabBarTop = bottomTabBarTop(nodes, screen);
       // WebViews may recreate AX objects. Reuse only a uniquely equivalent control.
       const current = exact ? nodes.find(node => node.id === reference.id && sameNode(reference, node))
         : uniqueNode(reference, nodes, sameNode);
-      const point = current && visibleCenter(current, screen);
+      const point = current && visibleCenter(current, screen, tabBarTop);
       if (!point) {
-        this.invalidate();
+        // No touch was dispatched; only drop the stale ref so sibling refs stay usable.
+        if (refKey) this.refs.delete(refKey);
         throw new PageActionPreconditionError('The referenced iOS control changed or is not tappable. Take a new snapshot.');
       }
       return { from: point, to: point, ...(duration <= 100 && repeat === 1 ? { target: current } : {}) };
@@ -517,14 +544,15 @@ export class IosNative {
     }
     return this.gesture(signal, screen => {
       const candidates = appNodes(screen, foreground(screen));
+      const tabBarTop = bottomTabBarTop(candidates, screen);
       const targets = input.markers.map(marker => {
         const nodes = candidates.filter(node => node.label === marker &&
-          !node.disabled && node.role !== 'application' && visibleCenter(node, screen));
+          !node.disabled && node.role !== 'application' && visibleCenter(node, screen, tabBarTop));
         if (nodes.length !== 1)
           throw new PageActionPreconditionError('The selected web element has no unique visible control in the iOS accessibility tree.');
         return nodes[0];
       });
-      const points = targets.map(node => visibleCenter(node, screen)!);
+      const points = targets.map(node => visibleCenter(node, screen, tabBarTop)!);
       const from = points[0], to = points.at(-1)!;
       if (points.length > 1 && from.x === to.x && from.y === to.y)
         throw new PageActionPreconditionError('Two distinct accessible controls are required for a trusted drag.');
@@ -570,8 +598,9 @@ export class IosNative {
           if (reference && (!focused || !sameField(reference, focused) || focused.id !== reference.id)) {
             if (current.width > current.height && this.phone.connection !== 'simulator')
               throw new PageActionPreconditionError('Keep the iPhone in portrait orientation when focusing by touch.');
-            const target = uniqueNode(reference, foregroundNodes(current), sameNode);
-            const point = target && visibleCenter(target, current);
+            const nodes = foregroundNodes(current);
+            const target = uniqueNode(reference, nodes, sameNode);
+            const point = target && visibleCenter(target, current, bottomTabBarTop(nodes, current));
             if (!point) throw new PageActionPreconditionError('The requested iOS input moved. Take a fresh snapshot.');
             const activeTouch = await touchPromise;
             this.invalidate();
@@ -797,8 +826,9 @@ export class IosNative {
         this.device.ax.close();
         const screen = await this.screen(signal);
         const nodes = appNodes(screen);
+        const tabBarTop = bottomTabBarTop(nodes, screen);
         const selected = previous && uniqueNode(previous, nodes, sameField);
-        return nodes.map(node => ({ text: [node.label, node.value ?? ''], visible: !!visibleCenter(node, screen), referenced: node === selected }));
+        return nodes.map(node => ({ text: [node.label, node.value ?? ''], visible: !!visibleCenter(node, screen, tabBarTop), referenced: node === selected }));
       });
     }
     if (action === 'page_click') {
@@ -822,7 +852,7 @@ export class IosNative {
         } else {
           const previous = this.refs.get(data.selector);
           if (!previous) throw new PageActionPreconditionError('Use a current @eN from page_snapshot.');
-          await this.tapReference(previous, signal, undefined, false, duration, clickCount);
+          await this.tapReference(previous, signal, undefined, false, duration, clickCount, data.selector);
         }
       } else {
         if (data.selector !== undefined || data.point === undefined)
@@ -864,13 +894,14 @@ export class IosNative {
           if (screen.width > screen.height && this.phone.connection !== 'simulator')
             throw new PageActionPreconditionError('Keep the iPhone in portrait orientation before sending input.');
           const nodes = appNodes(screen);
+          const tabBarTop = bottomTabBarTop(nodes, screen);
           const resolveEndpoint = (target: unknown) => {
             if (typeof target !== 'string') return this.scalePoints(target, target, screen, this.screenshotSize).from;
             const ocr = this.ocrRefs.get(target);
             if (ocr) return { x: ocr.cx * screen.width, y: ocr.cy * screen.height };
             const ref = this.refs.get(target);
             const node = ref && uniqueNode(ref, nodes, sameNode);
-            const point = node && visibleCenter(node, screen);
+            const point = node && visibleCenter(node, screen, tabBarTop);
             if (!point) throw new PageActionPreconditionError('Use a current visible @eN for the multi-touch endpoint.');
             return point;
           };
@@ -891,13 +922,14 @@ export class IosNative {
       const pointDrag = typeof data.from !== 'string' && typeof data.to !== 'string';
       await this.gesture(signal, screen => {
         const nodes = appNodes(screen);
+        const tabBarTop = bottomTabBarTop(nodes, screen);
         const endpoint = (target: unknown) => {
           if (typeof target !== 'string') return this.scalePoints(target, target, screen, this.screenshotSize).from;
           const ocr = this.ocrRefs.get(target);
           if (ocr) return { x: ocr.cx * screen.width, y: ocr.cy * screen.height };
           const ref = this.refs.get(target);
           const node = ref && uniqueNode(ref, nodes, sameNode);
-          const point = node && visibleCenter(node, screen);
+          const point = node && visibleCenter(node, screen, tabBarTop);
           if (!point) throw new PageActionPreconditionError('Use a current visible @eN for the drag endpoint.');
           return point;
         };

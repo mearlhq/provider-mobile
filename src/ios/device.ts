@@ -82,8 +82,9 @@ export class IosDevice {
       }
       services = await discoverServices(lockdown, signal);
       if (!hasNativeServices(services)) {
-        try { await mountDeveloperImage(services, signal); }
-        catch (error) {
+        try {
+          services = await mountDeveloperImage(services, signal, () => discoverServices(lockdown, signal));
+        } catch (error) {
           const detail = error instanceof Error ? ` ${error.message}` : '';
           const wifiHint = device.connection === 'wifi'
             ? ' For the first mount after a reboot, connect the iPhone briefly over USB (or run xcrun devicectl device info ddiServices) and then unplug.'
