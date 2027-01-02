@@ -9,4 +9,4 @@
 
 ## Delivery
 
-- Follow the [Mearl delivery rules for standalone Providers](https://github.com/mearlhq/mearl/blob/main/docs/releases.en.md#standalone-providers). Use [the release entry point](RELEASING.md) for publication.
+- Follow the [Mearl delivery rules for standalone Providers](https://github.com/mearlhq/mearl/blob/main/docs/releases.md#standalone-providers). Use [the release entry point](RELEASING.md) for publication.

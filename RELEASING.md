@@ -1,6 +1,6 @@
 # Publishing Mobile Provider
 
-Follow the [Mearl release guide for standalone Providers](https://github.com/mearlhq/mearl/blob/main/docs/releases.en.md#standalone-providers). Run **Publish to npm** on `main` with the version in `package.json`. Enable `publish` and supply bilingual notes for a release.
+Follow the [Mearl release guide for standalone Providers](https://github.com/mearlhq/mearl/blob/main/docs/releases.md#standalone-providers). Run **Publish to npm** on `main` with the version in `package.json`. Enable `publish` and supply bilingual notes for a release.
 
 Smoke-test the affected workflow using the packaged Provider. Report simulator and physical-device verification separately.
 
